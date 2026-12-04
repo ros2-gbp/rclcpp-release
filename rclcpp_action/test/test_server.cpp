@@ -12,7 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <chrono>
+#include <future>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -21,6 +27,7 @@
 #include "rclcpp/node.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rcpputils/scope_exit.hpp"
+#include "rcpputils/shared_library.hpp"
 #include "test_msgs/action/fibonacci.hpp"
 
 #include "rcl_action/action_server.h"
@@ -32,6 +39,23 @@
 using Fibonacci = test_msgs::action::Fibonacci;
 using CancelResponse = typename Fibonacci::Impl::CancelGoalService::Response;
 using GoalUUID = rclcpp_action::GoalUUID;
+
+namespace
+{
+
+bool clock_mutex_is_available(const rclcpp::Clock::SharedPtr & clock)
+{
+  bool available = false;
+  // Trying a non-recursive mutex on its owning thread is undefined behavior.
+  std::thread probe([&]() {
+      std::unique_lock<std::mutex> lock(clock->get_clock_mutex(), std::try_to_lock);
+      available = lock.owns_lock();
+    });
+  probe.join();
+  return available;
+}
+
+}  // namespace
 
 class TestServer : public ::testing::Test
 {
@@ -46,12 +70,27 @@ protected:
     rclcpp::shutdown();
   }
 
+  static rclcpp_action::Server<Fibonacci>::SharedPtr
+  create_rejecting_server(
+    const rclcpp::Node::SharedPtr & node, const std::string & name,
+    const rcl_action_server_options_t & options = rcl_action_server_get_default_options())
+  {
+    using GoalHandle = rclcpp_action::ServerGoalHandle<Fibonacci>;
+    return rclcpp_action::create_server<Fibonacci>(
+      node, name,
+      [](const GoalUUID &, std::shared_ptr<const Fibonacci::Goal>) {
+        return rclcpp_action::GoalResponse::REJECT;
+      },
+      [](std::shared_ptr<GoalHandle>) {
+        return rclcpp_action::CancelResponse::REJECT;
+      },
+      [](std::shared_ptr<GoalHandle>) {}, options);
+  }
+
   std::shared_ptr<Fibonacci::Impl::SendGoalService::Request>
   send_goal_request(
     rclcpp::Node::SharedPtr node, GoalUUID uuid,
-    rclcpp::Executor & executor,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds(-1),
-    bool executor_owns_node = false)
+    std::chrono::milliseconds timeout = std::chrono::milliseconds(-1))
   {
     auto client = node->create_client<Fibonacci::Impl::SendGoalService>(
       "fibonacci/_action/send_goal");
@@ -61,10 +100,7 @@ protected:
     auto request = std::make_shared<Fibonacci::Impl::SendGoalService::Request>();
     request->goal_id.uuid = uuid;
     auto future = client->async_send_request(request);
-    auto return_code = (executor_owns_node) ?
-      executor.spin_until_future_complete(future, timeout) :
-      rclcpp::executors::spin_node_until_future_complete(executor,
-      node->get_node_base_interface(), future, timeout);
+    auto return_code = rclcpp::spin_until_future_complete(node, future, timeout);
     if (rclcpp::FutureReturnCode::SUCCESS == return_code) {
       return request;
     } else if (rclcpp::FutureReturnCode::TIMEOUT == return_code) {
@@ -74,24 +110,10 @@ protected:
     }
   }
 
-  std::shared_ptr<Fibonacci::Impl::SendGoalService::Request>
-  send_goal_request(
-    rclcpp::Node::SharedPtr node, GoalUUID uuid,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds(-1))
-  {
-    rclcpp::ExecutorOptions options;
-    options.context = node->get_node_base_interface()->get_context();
-    rclcpp::executors::SingleThreadedExecutor executor(options);
-    auto ret = send_goal_request(node, uuid, executor, timeout);
-    return ret;
-  }
-
   CancelResponse::SharedPtr
   send_cancel_request(
     rclcpp::Node::SharedPtr node, GoalUUID uuid,
-    rclcpp::Executor & executor,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds(-1),
-    bool executor_owns_node = false)
+    std::chrono::milliseconds timeout = std::chrono::milliseconds(-1))
   {
     auto cancel_client = node->create_client<Fibonacci::Impl::CancelGoalService>(
       "fibonacci/_action/cancel_goal");
@@ -101,10 +123,7 @@ protected:
     auto request = std::make_shared<Fibonacci::Impl::CancelGoalService::Request>();
     request->goal_info.goal_id.uuid = uuid;
     auto future = cancel_client->async_send_request(request);
-    auto return_code = (executor_owns_node) ?
-      executor.spin_until_future_complete(future, timeout) :
-      rclcpp::executors::spin_node_until_future_complete(executor,
-      node->get_node_base_interface(), future, timeout);
+    auto return_code = rclcpp::spin_until_future_complete(node, future, timeout);
     if (rclcpp::FutureReturnCode::SUCCESS == return_code) {
       return future.get();
     } else if (rclcpp::FutureReturnCode::TIMEOUT == return_code) {
@@ -112,18 +131,6 @@ protected:
     } else {
       throw std::runtime_error("cancel request future didn't complete succesfully");
     }
-  }
-
-  CancelResponse::SharedPtr
-  send_cancel_request(
-    rclcpp::Node::SharedPtr node, GoalUUID uuid,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds(-1))
-  {
-    rclcpp::ExecutorOptions options;
-    options.context = node->get_node_base_interface()->get_context();
-    rclcpp::executors::SingleThreadedExecutor executor(options);
-    auto ret = send_cancel_request(node, uuid, executor, timeout);
-    return ret;
   }
 };
 
@@ -169,6 +176,179 @@ TEST_F(TestServer, construction_and_destruction_after_node)
   });
 }
 
+TEST_F(TestServer, construction_and_last_release_lock_clock)
+{
+  // A function address can refer to the executable's PLT entry in a non-PIE build.
+  // Mimick also patches that entry, so resolve the real functions from the library.
+  rcpputils::SharedLibrary rcl_action_library(
+    rcpputils::get_platform_library_name("rcl_action"));
+  const auto original_init = reinterpret_cast<decltype(& rcl_action_server_init)>(
+    rcl_action_library.get_symbol("rcl_action_server_init"));
+  const auto original_fini = reinterpret_cast<decltype(& rcl_action_server_fini)>(
+    rcl_action_library.get_symbol("rcl_action_server_fini"));
+  auto node = std::make_shared<rclcpp::Node>("clock_lock_node");
+  std::weak_ptr<rclcpp::Clock> weak_clock = node->get_clock();
+  size_t init_calls = 0;
+  size_t fini_calls = 0;
+  auto check_clock_locked = [&]() {
+      auto clock = weak_clock.lock();
+      EXPECT_NE(nullptr, clock);
+      if (clock) {
+        EXPECT_FALSE(clock_mutex_is_available(clock));
+      }
+    };
+  auto mock_init = mocking_utils::patch(
+    "lib:rclcpp_action", rcl_action_server_init,
+    ([&, base = original_init](auto && ... args) {
+      ++init_calls;
+      check_clock_locked();
+      return base(std::forward<decltype(args)>(args)...);
+    }));
+  auto mock_fini = mocking_utils::patch(
+    "lib:rclcpp_action", rcl_action_server_fini,
+    ([&, base = original_fini](auto && ... args) {
+      ++fini_calls;
+      check_clock_locked();
+      return base(std::forward<decltype(args)>(args)...);
+    }));
+
+  auto server = create_rejecting_server(node, "fibonacci");
+  // Clock changes must still reach the action server's expiration timer callback.
+  {
+    auto clock = node->get_clock();
+    std::lock_guard<std::mutex> lock(clock->get_clock_mutex());
+    EXPECT_EQ(RCL_RET_OK, rcl_enable_ros_time_override(clock->get_clock_handle()));
+    EXPECT_TRUE(clock->ros_time_is_active());
+    EXPECT_EQ(RCL_RET_OK, rcl_set_ros_time_override(clock->get_clock_handle(), 1000));
+    EXPECT_EQ(1000, clock->now().nanoseconds());
+    EXPECT_EQ(RCL_RET_OK, rcl_disable_ros_time_override(clock->get_clock_handle()));
+    EXPECT_FALSE(clock->ros_time_is_active());
+  }
+  auto last_server = server;
+  server.reset();
+  node.reset();
+  EXPECT_FALSE(weak_clock.expired());
+  EXPECT_EQ(1u, init_calls);
+  EXPECT_EQ(0u, fini_calls);
+  last_server.reset();
+  EXPECT_EQ(1u, fini_calls);
+  EXPECT_TRUE(weak_clock.expired());
+}
+
+TEST_F(TestServer, construction_failure_locks_clock_during_cleanup)
+{
+  rcpputils::SharedLibrary rcl_action_library(
+    rcpputils::get_platform_library_name("rcl_action"));
+  const auto original_init = reinterpret_cast<decltype(& rcl_action_server_init)>(
+    rcl_action_library.get_symbol("rcl_action_server_init"));
+  const auto original_fini = reinterpret_cast<decltype(& rcl_action_server_fini)>(
+    rcl_action_library.get_symbol("rcl_action_server_fini"));
+  auto node = std::make_shared<rclcpp::Node>("clock_cleanup_node");
+  auto clock = node->get_clock();
+  size_t init_calls = 0;
+  size_t fini_calls = 0;
+  auto mock_init = mocking_utils::patch(
+    "lib:rclcpp_action", rcl_action_server_init,
+    ([&, base = original_init](auto && ... args) {
+      ++init_calls;
+      EXPECT_FALSE(clock_mutex_is_available(clock));
+      return base(std::forward<decltype(args)>(args)...);
+    }));
+  auto mock_fini = mocking_utils::patch(
+    "lib:rclcpp_action", rcl_action_server_fini,
+    ([&, base = original_fini](auto && ... args) {
+      ++fini_calls;
+      EXPECT_FALSE(clock_mutex_is_available(clock));
+      return base(std::forward<decltype(args)>(args)...);
+    }));
+
+  // Exercise rcl_action_server_init's own cleanup and the subsequent C++ deleter.
+  auto options = rcl_action_server_get_default_options();
+  options.result_timeout.nanoseconds = -1;
+  EXPECT_THROW(
+    create_rejecting_server(node, "invalid_timeout", options),
+    rclcpp::exceptions::RCLInvalidArgument);
+  EXPECT_EQ(1u, init_calls);
+  EXPECT_EQ(1u, fini_calls);
+  EXPECT_TRUE(clock_mutex_is_available(clock));
+
+  // Also unwind after successful initialization, with a registered timer callback.
+  auto mock_wait_set = mocking_utils::patch_and_return(
+    "lib:rclcpp_action", rcl_action_server_wait_set_get_num_entities, RCL_RET_ERROR);
+  EXPECT_THROW(
+    create_rejecting_server(node, "invalid_wait_set"), rclcpp::exceptions::RCLError);
+  EXPECT_EQ(2u, init_calls);
+  EXPECT_EQ(2u, fini_calls);
+  EXPECT_TRUE(clock_mutex_is_available(clock));
+}
+
+TEST_F(TestServer, concurrent_servers_share_clock_with_expiration_threads)
+{
+  auto node = std::make_shared<rclcpp::Node>("shared_clock_node");
+  auto clock = node->get_clock();
+  size_t initial_callbacks;
+  {
+    std::lock_guard<std::mutex> lock(clock->get_clock_mutex());
+    initial_callbacks = clock->get_clock_handle()->num_jump_callbacks;
+  }
+  std::promise<void> start;
+  auto ready = start.get_future().share();
+  const auto options = rcl_action_server_get_default_options();
+  std::vector<std::future<void>> workers;
+  for (size_t worker = 0; worker < 4; ++worker) {
+    workers.push_back(std::async(std::launch::async, [node, ready, worker, options]() {
+        ready.wait();
+        for (size_t iteration = 0; iteration < 10; ++iteration) {
+          auto server = create_rejecting_server(
+          node, "fibonacci_" + std::to_string(worker) + "_" + std::to_string(iteration), options);
+          server->set_on_ready_callback([](size_t, int) {});
+        }
+    }));
+  }
+  start.set_value();
+  for (auto & worker : workers) {
+    // CTest's process timeout also bounds cleanup if a regression deadlocks a worker.
+    EXPECT_EQ(std::future_status::ready, worker.wait_for(std::chrono::seconds(30)));
+    EXPECT_NO_THROW(worker.get());
+  }
+  {
+    std::lock_guard<std::mutex> lock(clock->get_clock_mutex());
+    EXPECT_EQ(initial_callbacks, clock->get_clock_handle()->num_jump_callbacks);
+  }
+}
+
+TEST_F(TestServer, expiration_thread_stops_before_clock_finalization)
+{
+  auto node = std::make_shared<rclcpp::Node>("expiration_clock_node");
+  auto clock = node->get_clock();
+  std::weak_ptr<rclcpp::Clock> weak_clock = clock;
+  size_t initial_callbacks;
+  {
+    std::lock_guard<std::mutex> lock(clock->get_clock_mutex());
+    initial_callbacks = clock->get_clock_handle()->num_jump_callbacks;
+  }
+  auto server = create_rejecting_server(node, "fibonacci");
+  server->set_on_ready_callback([](size_t, int) {});
+
+  // Wait for both the timer and expiration worker's jump handlers to be installed.
+  // Stopping the worker must let it acquire the clock mutex to remove its handler.
+  bool worker_waiting = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!worker_waiting && std::chrono::steady_clock::now() < deadline) {
+    {
+      std::lock_guard<std::mutex> lock(clock->get_clock_mutex());
+      worker_waiting = clock->get_clock_handle()->num_jump_callbacks == initial_callbacks + 2;
+    }
+    std::this_thread::yield();
+  }
+  ASSERT_TRUE(worker_waiting);
+  node.reset();
+  clock.reset();
+  EXPECT_FALSE(weak_clock.expired());
+  server.reset();
+  EXPECT_TRUE(weak_clock.expired());
+}
+
 TEST_F(TestServer, construction_and_destruction_callback_group)
 {
   auto node = std::make_shared<rclcpp::Node>("construct_node", "/rclcpp_action/construct");
@@ -198,7 +378,7 @@ TEST_F(TestServer, construction_and_destruction_callback_group)
 TEST_F(TestServer, construction_and_destruction_server_init_error)
 {
   auto mock = mocking_utils::patch_and_return(
-    "lib:rclcpp_action", rcl_action_server_init2, RCL_RET_ERROR);
+    "lib:rclcpp_action", rcl_action_server_init, RCL_RET_ERROR);
   auto node = std::make_shared<rclcpp::Node>("construct_node", "/rclcpp_action/construct");
 
   EXPECT_THROW(
@@ -552,11 +732,9 @@ TEST_F(TestServer, publish_status_accepted)
 
   // 10 seconds
   const size_t max_tries = 10 * 1000 / 100;
-  rclcpp::executors::SingleThreadedExecutor executor;
-  executor.add_node(node);
   for (size_t retry = 0; retry < max_tries && received_msgs.size() != 1u; ++retry) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    executor.spin_some();
+    rclcpp::spin_some(node);
   }
 
   ASSERT_LT(0u, received_msgs.size());
@@ -618,11 +796,9 @@ TEST_F(TestServer, publish_status_canceling)
 
   // 10 seconds
   const size_t max_tries = 10 * 1000 / 100;
-  rclcpp::executors::SingleThreadedExecutor executor;
-  executor.add_node(node);
   for (size_t retry = 0; retry < max_tries && received_msgs.size() < 2u; ++retry) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    executor.spin_some();
+    rclcpp::spin_some(node);
   }
 
   ASSERT_LT(0u, received_msgs.size());
@@ -678,12 +854,10 @@ TEST_F(TestServer, publish_status_canceled)
   received_handle->canceled(std::make_shared<Fibonacci::Result>());
 
   // 10 seconds
-  rclcpp::executors::SingleThreadedExecutor executor;
-  executor.add_node(node);
   const size_t max_tries = 10 * 1000 / 100;
   for (size_t retry = 0; retry < max_tries && received_msgs.size() < 3u; ++retry) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    executor.spin_some();
+    rclcpp::spin_some(node);
   }
 
   ASSERT_LT(0u, received_msgs.size());
@@ -737,12 +911,10 @@ TEST_F(TestServer, publish_status_succeeded)
   received_handle->succeed(std::make_shared<Fibonacci::Result>());
 
   // 10 seconds
-  rclcpp::executors::SingleThreadedExecutor executor;
-  executor.add_node(node);
   const size_t max_tries = 10 * 1000 / 100;
   for (size_t retry = 0; retry < max_tries && received_msgs.size() < 2u; ++retry) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    executor.spin_some();
+    rclcpp::spin_some(node);
   }
 
   ASSERT_LT(0u, received_msgs.size());
@@ -796,12 +968,10 @@ TEST_F(TestServer, publish_status_aborted)
   received_handle->abort(std::make_shared<Fibonacci::Result>());
 
   // 10 seconds
-  rclcpp::executors::SingleThreadedExecutor executor;
-  executor.add_node(node);
   const size_t max_tries = 10 * 1000 / 100;
   for (size_t retry = 0; retry < max_tries && received_msgs.size() < 2u; ++retry) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    executor.spin_some();
+    rclcpp::spin_some(node);
   }
 
   ASSERT_LT(0u, received_msgs.size());
@@ -858,12 +1028,10 @@ TEST_F(TestServer, publish_feedback)
   received_handle->publish_feedback(sent_message);
 
   // 10 seconds
-  rclcpp::executors::SingleThreadedExecutor executor;
-  executor.add_node(node);
   const size_t max_tries = 10 * 1000 / 100;
   for (size_t retry = 0; retry < max_tries && received_msgs.size() < 1u; ++retry) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    executor.spin_some();
+    rclcpp::spin_some(node);
   }
 
   ASSERT_EQ(1u, received_msgs.size());
@@ -924,13 +1092,10 @@ TEST_F(TestServer, get_result)
   result->sequence = {5, 8, 13, 21};
   received_handle->succeed(result);
 
-  rclcpp::executors::SingleThreadedExecutor executor;
-  executor.add_node(node);
-
   // Wait for the result request to be received
   ASSERT_EQ(
     rclcpp::FutureReturnCode::SUCCESS,
-    executor.spin_until_future_complete(future));
+    rclcpp::spin_until_future_complete(node, future));
 
   auto response = future.get();
   EXPECT_EQ(action_msgs::msg::GoalStatus::STATUS_SUCCEEDED, response->status);
@@ -940,13 +1105,13 @@ TEST_F(TestServer, get_result)
   rclcpp::sleep_for(2 * result_timeout);
 
   // Allow for expiration to take place
-  executor.spin_some();
+  rclcpp::spin_some(node);
 
   // Send and wait for another result request
   future = result_client->async_send_request(request);
   ASSERT_EQ(
     rclcpp::FutureReturnCode::SUCCESS,
-    executor.spin_until_future_complete(future));
+    rclcpp::spin_until_future_complete(node, future));
 
   response = future.get();
   EXPECT_EQ(action_msgs::msg::GoalStatus::STATUS_UNKNOWN, response->status);
@@ -995,12 +1160,9 @@ TEST_F(TestServer, get_result_deferred)
   request->goal_id.uuid = uuid;
   auto future = result_client->async_send_request(request);
 
-  rclcpp::executors::SingleThreadedExecutor executor;
-  executor.add_node(node);
-
   // Process request first
   rclcpp::sleep_for(std::chrono::milliseconds(10));  // Give a chance for the request to be served
-  executor.spin_some();
+  rclcpp::spin_some(node);
 
   // Send a result
   auto result = std::make_shared<Fibonacci::Result>();
@@ -1010,7 +1172,7 @@ TEST_F(TestServer, get_result_deferred)
   // Wait for the result request to be received
   ASSERT_EQ(
     rclcpp::FutureReturnCode::SUCCESS,
-    executor.spin_until_future_complete(future));
+    rclcpp::spin_until_future_complete(node, future));
 
   auto response = future.get();
   EXPECT_EQ(action_msgs::msg::GoalStatus::STATUS_SUCCEEDED, response->status);
@@ -1056,102 +1218,6 @@ TEST_F(TestServer, deferred_execution)
   EXPECT_TRUE(received_handle->is_executing());
 }
 
-TEST_F(TestServer, goals_expired_with_events_executor)
-{
-  // Because timer expiration was typically tied to the waitsets for
-  // the SingleThreadedExecutor and MultiThreadedExecutor,
-  // We specifically want to test with the EventsExecutor here
-  // so we can verify the timer based goal expiration works
-  // and expired goals are properly cleared.
-  auto node = std::make_shared<rclcpp::Node>("expire_goals", "/rclcpp_action/expire_goals");
-  rclcpp::ExecutorOptions opts;
-  opts.context = node->get_node_base_interface()->get_context();
-
-  rclcpp::experimental::executors::EventsExecutor executor(opts);
-  executor.add_node(node);
-  const std::vector<GoalUUID> uuids{
-    {{1, 2, 3, 40, 5, 6, 70, 8, 9, 1, 11, 120, 13, 140, 15, 160}},
-    {{10, 2, 3, 40, 50, 6, 70, 8, 9, 1, 11, 12, 13, 140, 15, 160}},
-    {{12, 23, 34, 45, 50, 6, 70, 8, 9, 100, 11, 120, 13, 140, 15, 170}},
-    {{12, 23, 34, 45, 50, 6, 70, 8, 9, 100, 11, 120, 13, 140, 115, 16}}
-  };
-
-  auto handle_goal = [](
-    const GoalUUID &, std::shared_ptr<const Fibonacci::Goal>)
-    {
-      return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
-    };
-
-  using GoalHandle = rclcpp_action::ServerGoalHandle<Fibonacci>;
-
-  auto handle_cancel = [](std::shared_ptr<GoalHandle>)
-    {
-      return rclcpp_action::CancelResponse::ACCEPT;
-    };
-
-  std::shared_ptr<GoalHandle> received_handle;
-  auto handle_accepted = [&received_handle](std::shared_ptr<GoalHandle> handle)
-    {
-      received_handle = handle;
-    };
-
-  const std::chrono::milliseconds result_timeout{25};
-
-  rcl_action_server_options_t options = rcl_action_server_get_default_options();
-  options.result_timeout.nanoseconds = RCL_MS_TO_NS(result_timeout.count());
-  auto as = rclcpp_action::create_server<Fibonacci>(
-    node, "fibonacci",
-    handle_goal,
-    handle_cancel,
-    handle_accepted,
-    options);
-
-
-  for (const auto & uuid : uuids) {
-    constexpr bool owns_node {true};
-    send_goal_request(node, uuid, executor, std::chrono::milliseconds(-1), owns_node);
-
-    EXPECT_TRUE(received_handle->is_active());
-    EXPECT_TRUE(received_handle->is_executing());
-
-    // Send result request
-    auto result_client = node->create_client<Fibonacci::Impl::GetResultService>(
-      "fibonacci/_action/get_result");
-    if (!result_client->wait_for_service(std::chrono::seconds(20))) {
-      throw std::runtime_error("get result service didn't become available");
-    }
-    auto request = std::make_shared<Fibonacci::Impl::GetResultService::Request>();
-    request->goal_id.uuid = uuid;
-    auto future = result_client->async_send_request(request);
-
-    // Send a result
-    auto result = std::make_shared<Fibonacci::Result>();
-    result->sequence = {5, 8, 13, 21};
-    received_handle->succeed(result);
-
-    // Wait for the result request to be received
-    ASSERT_EQ(
-      rclcpp::FutureReturnCode::SUCCESS,
-      executor.spin_until_future_complete(future));
-
-    auto response = future.get();
-    EXPECT_EQ(action_msgs::msg::GoalStatus::STATUS_SUCCEEDED, response->status);
-    EXPECT_EQ(result->sequence, response->result.sequence);
-
-    auto start = std::chrono::steady_clock::now();
-    while (as->get_number_of_goal_handles() != 0 &&
-      std::chrono::steady_clock::now() - start < std::chrono::seconds(5))
-    {
-      executor.spin_some();
-      rclcpp::sleep_for(std::chrono::milliseconds(10));
-    }
-  }
-  executor.remove_node(node);
-
-  ASSERT_EQ(as->get_number_of_goal_handles(), 0);
-}
-
-
 class TestBasicServer : public TestServer
 {
 public:
@@ -1190,13 +1256,10 @@ public:
     result->sequence = {5, 8, 13, 21};
     goal_handle_->succeed(result);
 
-    rclcpp::executors::SingleThreadedExecutor executor;
-    executor.add_node(node_);
-
     // Wait for the result request to be received
     ASSERT_EQ(
       rclcpp::FutureReturnCode::SUCCESS,
-      executor.spin_until_future_complete(future));
+      rclcpp::spin_until_future_complete(node_, future));
 
     auto response = future.get();
     EXPECT_EQ(action_msgs::msg::GoalStatus::STATUS_SUCCEEDED, response->status);
@@ -1206,13 +1269,13 @@ public:
     rclcpp::sleep_for(std::chrono::milliseconds(100));
 
     // Allow for expiration to take place
-    executor.spin_some();
+    rclcpp::spin_some(node_);
 
     // Send and wait for another result request
     future = result_client->async_send_request(request);
     ASSERT_EQ(
       rclcpp::FutureReturnCode::SUCCESS,
-      executor.spin_until_future_complete(future));
+      rclcpp::spin_until_future_complete(node_, future));
   }
 
 protected:
@@ -1223,21 +1286,6 @@ protected:
   using GoalHandle = rclcpp_action::ServerGoalHandle<Fibonacci>;
   std::shared_ptr<GoalHandle> goal_handle_;
 };
-
-TEST_F(TestBasicServer, test_configure_introspection)
-{
-  EXPECT_THROW(
-    action_server_->configure_introspection(
-      nullptr, rclcpp::SystemDefaultsQoS(), RCL_SERVICE_INTROSPECTION_CONTENTS),
-      std::invalid_argument);
-
-  EXPECT_NO_THROW(
-    action_server_->configure_introspection(
-      node_->get_clock(), rclcpp::SystemDefaultsQoS(), RCL_SERVICE_INTROSPECTION_CONTENTS));
-
-  // No method was found to make rcl_action_server_configure_action_introspection return
-  // a value other than RCL_RET_OK. mocking_utils::patch_and_return does not work for this function.
-}
 
 class TestGoalRequestServer : public TestBasicServer {};
 
