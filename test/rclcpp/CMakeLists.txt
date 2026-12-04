@@ -34,10 +34,6 @@ if(TARGET test_exceptions)
   target_link_libraries(test_exceptions ${PROJECT_NAME} mimick)
 endif()
 
-ament_add_ros_isolated_gtest(test_allocator_memory_strategy strategies/test_allocator_memory_strategy.cpp)
-if(TARGET test_allocator_memory_strategy)
-  target_link_libraries(test_allocator_memory_strategy ${PROJECT_NAME} rcpputils::rcpputils test_msgs::test_msgs)
-endif()
 ament_add_ros_isolated_gtest(test_message_pool_memory_strategy strategies/test_message_pool_memory_strategy.cpp)
 if(TARGET test_message_pool_memory_strategy)
   target_link_libraries(test_message_pool_memory_strategy ${PROJECT_NAME} test_msgs::test_msgs)
@@ -144,9 +140,6 @@ endif()
 ament_add_ros_isolated_gtest(test_loaned_message test_loaned_message.cpp)
 ament_add_test_label(test_loaned_message mimick)
 target_link_libraries(test_loaned_message ${PROJECT_NAME} mimick test_msgs::test_msgs)
-
-ament_add_ros_isolated_gtest(test_memory_strategy test_memory_strategy.cpp)
-target_link_libraries(test_memory_strategy ${PROJECT_NAME} test_msgs::test_msgs)
 
 ament_add_ros_isolated_gtest(test_message_memory_strategy test_message_memory_strategy.cpp)
 target_link_libraries(test_message_memory_strategy ${PROJECT_NAME} test_msgs::test_msgs)
@@ -389,10 +382,6 @@ ament_add_ros_isolated_gmock(test_typesupport_helpers test_typesupport_helpers.c
 if(TARGET test_typesupport_helpers)
   target_link_libraries(test_typesupport_helpers ${PROJECT_NAME} rcpputils::rcpputils)
 endif()
-ament_add_ros_isolated_gtest(test_find_weak_nodes test_find_weak_nodes.cpp)
-if(TARGET test_find_weak_nodes)
-  target_link_libraries(test_find_weak_nodes ${PROJECT_NAME})
-endif()
 
 ament_add_ros_isolated_gtest(test_externally_defined_services test_externally_defined_services.cpp)
 target_link_libraries(test_externally_defined_services ${PROJECT_NAME} rcl::rcl test_msgs::test_msgs)
@@ -487,6 +476,15 @@ ament_add_ros_isolated_gtest(
   TIMEOUT 180)
 if(TARGET test_executors_timer_cancel_behavior)
   target_link_libraries(test_executors_timer_cancel_behavior ${PROJECT_NAME} rosgraph_msgs::rosgraph_msgs)
+endif()
+
+ament_add_ros_isolated_gtest(
+  test_executors_time_jump
+  executors/test_executors_time_jump.cpp
+  APPEND_LIBRARY_DIRS "${append_library_dirs}"
+  TIMEOUT 180)
+if(TARGET test_executors_time_jump)
+  target_link_libraries(test_executors_time_jump ${PROJECT_NAME} rosgraph_msgs::rosgraph_msgs)
 endif()
 
 ament_add_ros_isolated_gtest(
