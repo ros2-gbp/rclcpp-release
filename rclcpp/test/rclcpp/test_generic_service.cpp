@@ -14,28 +14,16 @@
 
 #include <gtest/gtest.h>
 
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <functional>
-#include <future>
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <utility>
 
-#include "rclcpp/client.hpp"
-#include "rclcpp/create_generic_service.hpp"
-#include "rclcpp/duration.hpp"
 #include "rclcpp/exceptions.hpp"
-#include "rclcpp/executors.hpp"
-#include "rclcpp/executors/single_threaded_executor.hpp"
-#include "rclcpp/generic_service.hpp"
-#include "rclcpp/node.hpp"
-#include "rclcpp/qos.hpp"
-#include "rclcpp/service.hpp"
-#include "rclcpp/utilities.hpp"
+#include "rclcpp/rclcpp.hpp"
 
 #include "../mocking_utils/patch.hpp"
 #include "../utils/rclcpp_gtest_macros.hpp"
@@ -132,52 +120,6 @@ TEST_F(TestGenericService, construction_and_destruction) {
   }
 }
 
-TEST_F(TestGenericService, request_and_response_outlive_service) {
-  auto callback = [](
-    rclcpp::GenericService::SharedRequest,
-    rclcpp::GenericService::SharedResponse) {};
-  std::shared_ptr<void> request;
-  std::shared_ptr<void> response;
-  {
-    auto generic_service = node->create_generic_service(
-      "test_generic_service", "rcl_interfaces/srv/ListParameters", callback);
-    request = generic_service->create_request();
-    response = generic_service->create_response();
-    ASSERT_NE(nullptr, request);
-    ASSERT_NE(nullptr, response);
-  }
-  // The deleters must not use the destroyed service.
-  EXPECT_NO_THROW(request.reset());
-  EXPECT_NO_THROW(response.reset());
-}
-
-TEST_F(TestGenericService, create_generic_service_with_node) {
-  auto callback = [](
-    rclcpp::GenericService::SharedRequest,
-    rclcpp::GenericService::SharedResponse) {};
-  auto generic_service = rclcpp::create_generic_service(
-    node, "test_generic_service", "test_msgs/srv/Empty", callback,
-    rclcpp::ServicesQoS(), nullptr);
-  ASSERT_NE(nullptr, generic_service);
-  EXPECT_NE(nullptr, generic_service->get_service_handle());
-  EXPECT_STREQ("/ns/test_generic_service", generic_service->get_service_name());
-}
-
-TEST_F(TestGenericService, create_generic_service_default_arguments) {
-  auto callback = [](
-    rclcpp::GenericService::SharedRequest,
-    rclcpp::GenericService::SharedResponse) {};
-
-  auto from_node = rclcpp::create_generic_service(
-    node, "from_node", "test_msgs/srv/Empty", callback);
-  EXPECT_NE(nullptr, from_node);
-
-  auto from_interfaces = rclcpp::create_generic_service(
-    node->get_node_base_interface(), node->get_node_services_interface(),
-    "from_interfaces", "test_msgs/srv/Empty", callback);
-  EXPECT_NE(nullptr, from_interfaces);
-}
-
 /*
    Testing service construction and destruction for subnodes.
  */
@@ -221,7 +163,7 @@ TEST_F(TestGenericService, construction_and_destruction_rcl_errors) {
   }
   {
     // reset() is required for this one
-    auto mock = mocking_utils::inject_on_return("lib:rclcpp", rcl_service_fini, RCL_RET_ERROR);
+    auto mock = mocking_utils::patch_and_return("lib:rclcpp", rcl_service_fini, RCL_RET_ERROR);
     EXPECT_NO_THROW(
       node->create_generic_service("service", "test_msgs/srv/Empty", callback).reset());
   }

@@ -2,6 +2,11 @@ cmake_minimum_required(VERSION 3.20)
 
 project(rclcpp_components)
 
+# Default to C++17
+if(NOT CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+endif()
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(
     -Wall -Wextra -Wpedantic -Wnon-virtual-dtor -Woverloaded-virtual
@@ -10,7 +15,6 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 find_package(ament_cmake_ros REQUIRED)
-find_package(ament_cmake_ros_core REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(class_loader REQUIRED)
 find_package(composition_interfaces REQUIRED)
@@ -26,10 +30,7 @@ target_include_directories(component INTERFACE
   "$<INSTALL_INTERFACE:include/${PROJECT_NAME}>")
 target_link_libraries(component INTERFACE
   class_loader::class_loader
-  rclcpp::rclcpp
-  # Note we link public on purpose, as we want to export
-  # the used C++ version as minimum to all consuming packages
-  ament_cmake_ros_core::ament_ros_defaults)
+  rclcpp::rclcpp)
 
 add_library(
   component_manager
@@ -44,9 +45,6 @@ target_link_libraries(component_manager PUBLIC
   composition_interfaces::composition_interfaces
   rclcpp::rclcpp
   rmw::rmw
-  # Note we link public on purpose, as we want to export
-  # the used C++ version as minimum to all consuming packages
-  ament_cmake_ros_core::ament_ros_defaults
 )
 target_link_libraries(component_manager PRIVATE
   ament_index_cpp::ament_index_cpp
@@ -62,15 +60,35 @@ add_executable(
 )
 target_link_libraries(component_container PRIVATE component_manager rclcpp::rclcpp)
 
+add_executable(
+  component_container_event
+  src/component_container_event.cpp
+)
+target_link_libraries(component_container_event PRIVATE component_manager rclcpp::rclcpp)
+
 set(node_main_template_install_dir "share/${PROJECT_NAME}")
 install(FILES
   src/node_main.cpp.in
   DESTINATION ${node_main_template_install_dir})
 
+add_executable(
+  component_container_mt
+  src/component_container_mt.cpp
+)
+target_link_libraries(component_container_mt PRIVATE component_manager rclcpp::rclcpp)
+
+add_executable(
+  component_container_isolated
+  src/component_container_isolated.cpp
+)
+target_link_libraries(component_container_isolated PRIVATE component_manager rclcpp::rclcpp)
+
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   find_package(ament_cmake_google_benchmark REQUIRED)
   find_package(benchmark REQUIRED)
+  # Give cppcheck hints about macro definitions coming from outside this package
+  get_target_property(ament_cmake_cppcheck_ADDITIONAL_INCLUDE_DIRS benchmark::benchmark INTERFACE_INCLUDE_DIRECTORIES)
   ament_lint_auto_find_test_dependencies()
 
   set(components "")
@@ -131,7 +149,7 @@ install(
 
 # Install executables
 install(
-  TARGETS component_container
+  TARGETS component_container component_container_mt component_container_isolated component_container_event
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -146,6 +164,10 @@ install(
   DIRECTORY cmake
   DESTINATION share/${PROJECT_NAME}
 )
+
+# Export old-style CMake variables
+ament_export_include_directories("include/${PROJECT_NAME}")
+ament_export_libraries(component_manager)
 
 # Export modern CMake targets
 ament_export_targets(export_${PROJECT_NAME})
