@@ -556,48 +556,6 @@ TYPED_TEST(TestExecutors, testSpinUntilFutureCompleteWithTimeout)
   spinner.join();
 }
 
-TYPED_TEST(TestExecutors, spinAll)
-{
-  using ExecutorType = TypeParam;
-  ExecutorType executor;
-  auto waitable_interfaces = this->node->get_node_waitables_interface();
-  auto my_waitable = std::make_shared<TestWaitable>();
-  waitable_interfaces->add_waitable(my_waitable, nullptr);
-  executor.add_node(this->node);
-
-  // Long timeout, but should not block test if spin_all works as expected as we cancel the
-  // executor.
-  std::atomic<bool> spin_exited = false;
-  std::thread spinner([&spin_exited, &executor, this]() {
-      executor.spin_all(1s);
-      executor.remove_node(this->node, true);
-      spin_exited = true;
-    });
-
-  // Do some work until sufficient calls to the waitable occur
-  auto start = std::chrono::steady_clock::now();
-  while (
-    my_waitable->get_count() <= 1 &&
-    !spin_exited &&
-    (std::chrono::steady_clock::now() - start < 1s))
-  {
-    my_waitable->trigger();
-    this->publisher->publish(test_msgs::msg::Empty());
-    std::this_thread::sleep_for(1ms);
-  }
-
-  executor.cancel();
-  start = std::chrono::steady_clock::now();
-  while (!spin_exited && (std::chrono::steady_clock::now() - start) < 1s) {
-    std::this_thread::sleep_for(1ms);
-  }
-
-  EXPECT_LT(1u, my_waitable->get_count());
-  waitable_interfaces->remove_waitable(my_waitable, nullptr);
-  ASSERT_TRUE(spin_exited);
-  spinner.join();
-}
-
 // Helper function to convert chrono durations into a scalar that GoogleTest
 // can more easily compare and print.
 template<typename DurationT>
@@ -699,6 +657,68 @@ TYPED_TEST(TestExecutors, spinSome)
     EXPECT_EQ(my_waitable2->get_count(), 1u)
       << "spin_some() failed to execute a waitable that was triggered";
   }
+}
+
+// The purpose of this test is to check that a max_duration of 0 means "no limit":
+//   - spin_some() executes all the work that was ready when it was called
+//   - spin_all(0) executes work until none is left
+TYPED_TEST(TestExecutors, spinSomeAndSpinAllWithoutMaxDuration)
+{
+  using ExecutorType = TypeParam;
+
+  // Use an isolated callback group to avoid interference from any housekeeping
+  // items that may be in the default callback group of the node.
+  constexpr bool automatically_add_to_executor_with_node = false;
+  auto isolated_callback_group = this->node->create_callback_group(
+    rclcpp::CallbackGroupType::MutuallyExclusive,
+    automatically_add_to_executor_with_node);
+
+  // The callbacks take some time, so that the clock has always advanced
+  // after the first one was executed.
+  auto slow_callback = []() {
+      std::this_thread::sleep_for(1ms);
+    };
+
+  constexpr size_t number_of_waitables = 5u;
+  auto waitable_interfaces = this->node->get_node_waitables_interface();
+  std::vector<std::shared_ptr<TestWaitable>> waitables;
+  for (size_t i = 0; i < number_of_waitables; ++i) {
+    waitables.push_back(std::make_shared<TestWaitable>());
+    waitables.back()->set_on_execute_callback(slow_callback);
+    waitable_interfaces->add_waitable(waitables.back(), isolated_callback_group);
+  }
+
+  auto number_of_waitables_executed = [&waitables]() {
+      size_t count = 0;
+      for (const auto & waitable : waitables) {
+        count += waitable->get_count();
+      }
+      return count;
+    };
+
+  ExecutorType executor;
+  executor.add_callback_group(isolated_callback_group, this->node->get_node_base_interface());
+
+  for (const auto & waitable : waitables) {
+    waitable->trigger();
+  }
+  executor.spin_some();
+  EXPECT_EQ(number_of_waitables_executed(), number_of_waitables)
+    << "spin_some() without a max_duration did not execute all the ready waitables";
+
+  // The deprecated EventsExecutor rejects a max_duration of 0 in spin_all()
+  RCPPUTILS_DEPRECATION_WARNING_OFF_START
+  if (std::is_same<ExecutorType, rclcpp::experimental::executors::EventsExecutor>()) {
+    return;
+  }
+  RCPPUTILS_DEPRECATION_WARNING_OFF_STOP
+
+  for (const auto & waitable : waitables) {
+    waitable->trigger();
+  }
+  executor.spin_all(0ns);
+  EXPECT_EQ(number_of_waitables_executed(), 2u * number_of_waitables)
+    << "spin_all() with a max_duration of 0 did not execute all the ready waitables";
 }
 
 // The purpose of this test is to check that the ExecutorT.spin_some() method:
