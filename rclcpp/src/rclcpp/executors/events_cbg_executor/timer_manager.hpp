@@ -16,10 +16,14 @@
 
 #include <rcl/timer.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -120,22 +124,29 @@ public:
  */
 class TimerQueue
 {
-  struct TimerData : std::enable_shared_from_this<TimerData>
+  struct TimerData
   {
     TimerData(
+      uint64_t id,
       std::shared_ptr<const rcl_timer_t> rcl_ref,
       std::weak_ptr<rclcpp::TimerBase> timer_ref,
       rclcpp::Clock::SharedPtr clock,
       std::function<void(const std::function<void()> & executed_cb)> timer_ready_callback)
-    : rcl_ref(std::move(rcl_ref)), timer_ref(std::move(timer_ref)), clock(std::move(clock)),
-      timer_ready_callback(std::move(timer_ready_callback))
+    : id(id), rcl_ref(std::move(rcl_ref)), timer_ref(std::move(timer_ref)),
+      clock(std::move(clock)), timer_ready_callback(std::move(timer_ready_callback))
     {}
 
+    // key of this timer in the queue, never reused
+    const uint64_t id;
     std::shared_ptr<const rcl_timer_t> rcl_ref;
     std::weak_ptr<rclcpp::TimerBase> timer_ref;
     rclcpp::Clock::SharedPtr clock;
     bool in_running_list = false;
     std::function<void(const std::function<void()> & executed_cb)> timer_ready_callback;
+    // set by rcl when it moved next_call_time, consumed by the timer thread
+    std::atomic<bool> rekey_pending = false;
+    // set for ROS time timers, which register the schedule change callback
+    TimerQueue * queue = nullptr;
   };
 
 public:
@@ -167,10 +178,11 @@ public:
 
     std::scoped_lock l(mutex);
 
-    for (auto & tData : all_timers) {
+    for (auto & [id, tData] : all_timers) {
       if (auto shrPtr = tData->timer_ref.lock()) {
         shrPtr->clear_on_reset_callback();
       }
+      clear_on_schedule_change_callback(*tData);
     }
 
     // Release all references now, as the queue itself may outlive the libraries
@@ -216,13 +228,13 @@ public:
 
     auto it = std::find_if(
       all_timers.begin(), all_timers.end(),
-      [rcl_ref = timer->get_timer_handle()](const std::shared_ptr<TimerData> & d)
+      [rcl_ref = timer->get_timer_handle()](const auto & e)
       {
-        return d->rcl_ref == rcl_ref;
+        return e.second->rcl_ref == rcl_ref;
       });
 
     if (it != all_timers.end()) {
-      const TimerData * data_ptr = it->get();
+      const TimerData * data_ptr = it->second.get();
 
       auto it2 = std::find_if(
         running_timers.begin(), running_timers.end(), [data_ptr](const auto & e) {
@@ -232,6 +244,7 @@ public:
       if(it2 != running_timers.end()) {
         running_timers.erase(it2);
       }
+      clear_on_schedule_change_callback(*it->second);
       all_timers.erase(it);
     }
 
@@ -267,29 +280,72 @@ public:
       return;
     }
 
-    std::shared_ptr<TimerData> data = std::make_shared<TimerData>(
-      std::move(handle), timer, timer->get_clock(), timer_ready_callback);
+    const uint64_t id = next_timer_id.fetch_add(1);
+    auto data = std::make_unique<TimerData>(
+      id, std::move(handle), timer, timer->get_clock(), timer_ready_callback);
 
     timer->set_on_reset_callback(
-      [weak_data = data->weak_from_this(), this](size_t) {
+      [id, this](size_t) {
         std::scoped_lock l(mutex);
         // the timer may have been removed concurrently
-        auto data = weak_data.lock();
-        if (data && !remove_if_dropped(data.get())) {
-          add_timer_to_running_map(data.get());
+        auto it = all_timers.find(id);
+        if (it != all_timers.end() && !remove_if_dropped(it->second.get())) {
+          add_timer_to_running_map(it->second.get());
         }
       });
+
+    if (timer_type == RCL_ROS_TIME) {
+      // rcl moves next_call_time of a ROS time timer on a backward jump and
+      // when ROS time is (de)activated, without calling the on reset callback
+      data->queue = this;
+      // the clock mutex serializes this with a jump callback in flight
+      std::scoped_lock clock_lock(data->clock->get_clock_mutex());
+      if (rcl_timer_set_on_schedule_change_callback(
+          data->rcl_ref.get(), &TimerQueue::on_schedule_change, data.get()) != RCL_RET_OK)
+      {
+        assert(false);
+      }
+    }
 
     {
       std::scoped_lock l(mutex);
       // this will wake up the timer thread if needed
       add_timer_to_running_map(data.get());
 
-      all_timers.emplace_back(std::move(data) );
+      all_timers.emplace(id, std::move(data));
     }
   }
 
 private:
+  /**
+   * Called by rcl after it moved next_call_time of a ROS time timer. Runs
+   * inside the clock's jump callback with the clock mutex held, which the
+   * timer thread takes while holding its wait mutex: it must not take a lock.
+   */
+  static void on_schedule_change(const void * user_data, size_t)
+  {
+    auto * timer_data = static_cast<TimerData *>(const_cast<void *>(user_data));
+    timer_data->rekey_pending = true;
+    timer_data->queue->rekey_pending_any = true;
+  }
+
+  /**
+   * Must run before the timer data is destroyed. The clock mutex serializes
+   * it with a jump callback in flight on the time source thread.
+   */
+  void clear_on_schedule_change_callback(const TimerData & timer_data)
+  {
+    if (!timer_data.queue) {
+      return;
+    }
+    std::scoped_lock clock_lock(timer_data.clock->get_clock_mutex());
+    if (rcl_timer_set_on_schedule_change_callback(
+        timer_data.rcl_ref.get(), nullptr, nullptr) != RCL_RET_OK)
+    {
+      assert(false);
+    }
+  }
+
   /**
    * Wakes the timer thread. Must be called under lock
    * by mutex
@@ -324,15 +380,9 @@ private:
       }
 
       // timer was deleted
-      auto it = std::find_if(
-        all_timers.begin(), all_timers.end(), [timer_data](const std::shared_ptr<TimerData> & e) {
-          return timer_data == e.get();
-        }
-      );
-
-      if (it != all_timers.end()) {
-        all_timers.erase(it);
-      }
+      clear_on_schedule_change_callback(*timer_data);
+      const uint64_t id = timer_data->id;
+      all_timers.erase(id);
       return true;
     }
     return false;
@@ -381,6 +431,19 @@ private:
     }
   }
 
+  /**
+   * Re-keys the running timers whose next call time was moved by rcl.
+   * Must be called under lock by mutex.
+   */
+  void rekey_pending_timers()
+  {
+    for (auto & [id, timer_data] : all_timers) {
+      if (timer_data->rekey_pending.exchange(false) && timer_data->in_running_list) {
+        add_timer_to_running_map(timer_data.get());
+      }
+    }
+  }
+
   std::vector<std::function<void()>> get_ready_timer_callbacks()
   {
     std::vector<std::function<void()>> ready_timer_callbacks;
@@ -403,15 +466,17 @@ private:
       }
 
       if (time_until_call <= 0) {
-        auto timer_done_callback = [weak_data = timer_data->weak_from_this(), this] ()
+        auto timer_done_callback = [id = timer_data->id, this] ()
           {
             // The timer may have been removed from this queue while its callback
-            // was executed, e.g. by removing its node or by a shutdown. all_timers
-            // is the only owner of the timer data and is only modified under the
-            // mutex, so a successful lock under the mutex means it is still queued.
+            // was executed, e.g. by removing its node or by a shutdown. Ids are never
+            // reused, so a removed timer is not found, even if it was added again.
+            // Capture nothing larger: this is copied on every fire, and has to stay
+            // in the small buffer of std::function to avoid allocating.
             std::scoped_lock l(mutex);
-            if (auto data = weak_data.lock()) {
-              add_timer_to_running_map(data.get());
+            auto it = all_timers.find(id);
+            if (it != all_timers.end()) {
+              add_timer_to_running_map(it->second.get());
             }
           };
 
@@ -442,6 +507,9 @@ private:
       rclcpp::Clock::SharedPtr used_clock;
       {
         std::scoped_lock l(mutex);
+        if (rekey_pending_any.exchange(false)) {
+          rekey_pending_timers();
+        }
         ready_timer_callbacks = get_ready_timer_callbacks();
 
         if(running_timers.empty()) {
@@ -467,7 +535,7 @@ private:
           std::unique_lock<std::mutex> l(clock_waiter.mutex());
           clock_waiter.wait_until(l, used_clock,
               rclcpp::Time(next_wakeup_time.count(), timer_type), [this] () -> bool {
-              return wake_up || !running || !rclcpp::ok();
+              return wake_up || rekey_pending_any || !running || !rclcpp::ok();
           });
           wake_up = false;
         } catch (const std::runtime_error &) {
@@ -482,7 +550,6 @@ private:
         });
       }
     }
-    thread_terminated = true;
   }
 
   rcl_clock_type_t timer_type;
@@ -496,8 +563,12 @@ private:
 
   std::atomic_bool running = true;
   std::atomic_bool thread_terminated = false;
+  // set by the schedule change callback, consumed by the timer thread
+  std::atomic_bool rekey_pending_any = false;
 
-  std::vector<std::shared_ptr<TimerData>> all_timers;
+  std::atomic<uint64_t> next_timer_id = 0;
+
+  std::unordered_map<uint64_t, std::unique_ptr<TimerData>> all_timers;
 
   using TimerMap = std::multimap<std::chrono::nanoseconds, TimerData *>;
   TimerMap running_timers;
