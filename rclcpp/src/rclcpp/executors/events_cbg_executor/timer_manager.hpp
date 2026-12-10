@@ -28,7 +28,6 @@
 #include <vector>
 
 #include <rclcpp/timer.hpp>
-#include <rclcpp/utilities.hpp>
 
 namespace rclcpp::executors::cbg_executor
 {
@@ -550,6 +549,7 @@ private:
         });
       }
     }
+    thread_terminated = true;
   }
 
   rcl_clock_type_t timer_type;

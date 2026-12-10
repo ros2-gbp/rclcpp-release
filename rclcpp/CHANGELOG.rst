@@ -2,139 +2,51 @@
 Changelog for package rclcpp
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-33.2.2 (2026-12-09)
+32.0.6 (2026-12-09)
 -------------------
-* Include <exception> for std::exception_ptr in exceptions.hpp (`#3475 <https://github.com/ros2/rclcpp/issues/3475>`_)
-* Include <new> for std::bad_alloc in exceptions.hpp (`#3472 <https://github.com/ros2/rclcpp/issues/3472>`_)
-  RCLBadAlloc derives from std::bad_alloc, which is declared in <new>.
-  exceptions.hpp only got it transitively through other standard headers,
-  which the standard doesn't guarantee.
-  Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
-* Contributors: Chris Lalancette, Michael Carroll
+* fix: Fix use-after-free of removed timers in EventsCBGExecutor (backport `#3315 <https://github.com/ros2/rclcpp/issues/3315>`_, `#3424 <https://github.com/ros2/rclcpp/issues/3424>`_) (`#3440 <https://github.com/ros2/rclcpp/issues/3440>`_)
+  Co-authored-by: Skyler Medeiros <skye.galaxy@proton.me>
+  Co-authored-by: Skyler Medeiros <skye@polymathrobotics.com>
+* Contributors: mergify[bot]
 
-33.2.1 (2026-12-04)
+32.0.5 (2026-12-04)
 -------------------
-* Use std::filesystem::path overloads from rcpputils (`#3469 <https://github.com/ros2/rclcpp/issues/3469>`_)
-* Avoid unnecessary std::allocator<void> in MessageMemoryStrategy::create_default() (`#3436 <https://github.com/ros2/rclcpp/issues/3436>`_)
-* fix: compile error when using RCLCPP\_*_STREAM_FUNCTION (`#3462 <https://github.com/ros2/rclcpp/issues/3462>`_)
-* Call the real fini function in tests that inject a fini error (`#3458 <https://github.com/ros2/rclcpp/issues/3458>`_)
-* Expect event callbacks only for handlers that were created (`#3461 <https://github.com/ros2/rclcpp/issues/3461>`_)
-* fix: build RCLCPP_LOG_STREAM_EXPRESSION message if expression is true (`#3460 <https://github.com/ros2/rclcpp/issues/3460>`_)
-* Fix a leak and an undefined shift in rclcpp tests (`#3459 <https://github.com/ros2/rclcpp/issues/3459>`_)
-* prune expired callback groups (`#3437 <https://github.com/ros2/rclcpp/issues/3437>`_)
-* Release wait sets and clients that the tests leak (`#3455 <https://github.com/ros2/rclcpp/issues/3455>`_)
-* test_node_graph: release arrays when the mocked fini fails (`#3454 <https://github.com/ros2/rclcpp/issues/3454>`_)
-* Keep the introspection clock alive for the lifetime of the service/client (`#3452 <https://github.com/ros2/rclcpp/issues/3452>`_)
-* test_qos_event: declare event counters before the entities that call them (`#3453 <https://github.com/ros2/rclcpp/issues/3453>`_)
-* Re-sort the TimersManager's heap after a timer reset (forward-port `#2890 <https://github.com/ros2/rclcpp/issues/2890>`_, with a test) (`#3425 <https://github.com/ros2/rclcpp/issues/3425>`_)
-* Include <cstdlib> where std::free is used (`#3451 <https://github.com/ros2/rclcpp/issues/3451>`_)
-* Remove public _SILENCE_ALL_CXX17_DEPRECATION_WARNINGS definition (`#3457 <https://github.com/ros2/rclcpp/issues/3457>`_)
-* Fix non-const shared_ptr callback deprecation warnings with GCC (`#3450 <https://github.com/ros2/rclcpp/issues/3450>`_)
-* Remove deprecated MemoryStrategy and AllocatorMemoryStrategy (`#3444 <https://github.com/ros2/rclcpp/issues/3444>`_)
-* Remove deprecated free spin_some() and spin_all() functions (`#3448 <https://github.com/ros2/rclcpp/issues/3448>`_)
-* Pass --ros-args before remap rules in node interface tests (`#3443 <https://github.com/ros2/rclcpp/issues/3443>`_)
-* Remove deprecated NodeParameters::CallbacksContainerType (`#3442 <https://github.com/ros2/rclcpp/issues/3442>`_)
-* perf: look up EventsCBGExecutor timers by an id instead of weak_ptr (`#3424 <https://github.com/ros2/rclcpp/issues/3424>`_)
-* fix(scheduler): always wakeup worker threads for ready entities in reentrant groups (`#3426 <https://github.com/ros2/rclcpp/issues/3426>`_)
-* Make Service::send_response take a const response (`#3400 <https://github.com/ros2/rclcpp/issues/3400>`_)
-* Don't go back further than a freshly booted host in the steady clock past tests (`#3430 <https://github.com/ros2/rclcpp/issues/3430>`_)
-* build: find mimick_vendor for test targets (fixes `#2306 <https://github.com/ros2/rclcpp/issues/2306>`_) (`#3413 <https://github.com/ros2/rclcpp/issues/3413>`_)
-* Don't deallocate with the wrong size in test_allocator_common (`#3409 <https://github.com/ros2/rclcpp/issues/3409>`_)
-* Don't leak the rcl wait set when a wait set constructor throws (`#3407 <https://github.com/ros2/rclcpp/issues/3407>`_)
-* Fix EventsCBGExecutor spin_some and spin_all(0) executing only one entity (`#3415 <https://github.com/ros2/rclcpp/issues/3415>`_)
-* Use the right event status type in test_qos_event's execute test (`#3408 <https://github.com/ros2/rclcpp/issues/3408>`_)
-* Run the timer cancel behavior tests with the EventsCBGExecutor (`#3416 <https://github.com/ros2/rclcpp/issues/3416>`_)
-* Fix MultiThreadedExecutor busy wait on busy callback groups (`#3395 <https://github.com/ros2/rclcpp/issues/3395>`_)
-* Re-key EventsCBGExecutor timers when rcl reschedules them (`#3344 <https://github.com/ros2/rclcpp/issues/3344>`_)
-* Fix Rate::sleep not resyncing after a backward time jump (`#3362 <https://github.com/ros2/rclcpp/issues/3362>`_)
-* Fix use-after-free in GenericClient/GenericService message deleters (`#3360 <https://github.com/ros2/rclcpp/issues/3360>`_)
-* Remove the flaky spinAll executor test. (`#3399 <https://github.com/ros2/rclcpp/issues/3399>`_)
-* Fix create_generic_service node overload and remove unbuilt source file (`#3349 <https://github.com/ros2/rclcpp/issues/3349>`_)
-* Remove undeclared-definition get_intra_process_message_msg_type_support (`#3348 <https://github.com/ros2/rclcpp/issues/3348>`_)
-* Remove unused members from EventsCBGExecutor internals (`#3353 <https://github.com/ros2/rclcpp/issues/3353>`_)
-* Remove custom ament_cppcheck usage. (`#3398 <https://github.com/ros2/rclcpp/issues/3398>`_)
-* Contributors: Aarav Anand, Abderahmane BENALI, Alejandro Hernández Cordero, Ben Holden, Chris Lalancette, Christophe Bedard, Joshua Wallace, Juan Pablo Pino Bravo, Maurice Alexander Purnawan, Michael Carroll, Nisarg Panchal, Skyler Medeiros, Tomoya Fujita, yadunund
+* fix: compile error when using RCLCPP\_*_STREAM_FUNCTION (backport `#3462 <https://github.com/ros2/rclcpp/issues/3462>`_) (`#3467 <https://github.com/ros2/rclcpp/issues/3467>`_)
+* fix: build RCLCPP_LOG_STREAM_EXPRESSION message if expression is true (`#3460 <https://github.com/ros2/rclcpp/issues/3460>`_) (`#3466 <https://github.com/ros2/rclcpp/issues/3466>`_)
+* Expect event callbacks only for handlers that were created (`#3461 <https://github.com/ros2/rclcpp/issues/3461>`_) (`#3465 <https://github.com/ros2/rclcpp/issues/3465>`_)
+* fix(scheduler): always wakeup worker threads for ready entities in reentrant groups (`#3426 <https://github.com/ros2/rclcpp/issues/3426>`_) (`#3433 <https://github.com/ros2/rclcpp/issues/3433>`_)
+* Fix EventsCBGExecutor spin_some and spin_all(0) executing only one entity (backport `#3415 <https://github.com/ros2/rclcpp/issues/3415>`_) (`#3421 <https://github.com/ros2/rclcpp/issues/3421>`_)
+* Re-key EventsCBGExecutor timers after a time jump (backport `#3344 <https://github.com/ros2/rclcpp/issues/3344>`_) (`#3405 <https://github.com/ros2/rclcpp/issues/3405>`_)
+* Contributors: mergify[bot]
 
-33.2.0 (2026-10-30)
+32.0.4 (2026-11-03)
 -------------------
-* Emit executor execute tracepoint from shared entity paths (`#3368 <https://github.com/ros2/rclcpp/issues/3368>`_)
-* Remove stale MessageMemoryPool TODO from the executor (`#3374 <https://github.com/ros2/rclcpp/issues/3374>`_)
-* Fix possible data race while calling has_ready_entities in EventsCBGExecutor (`#3288 <https://github.com/ros2/rclcpp/issues/3288>`_)
-* Fix loaned message ownership transfer by returning loans via shared_ptr custom deleter (`#3280 <https://github.com/ros2/rclcpp/issues/3280>`_)
-* Fix shutdown callback leak in wait_for_message (`#3358 <https://github.com/ros2/rclcpp/issues/3358>`_)
-* Fix ParameterEventHandler skipping callbacks next to expired handles (`#3357 <https://github.com/ros2/rclcpp/issues/3357>`_)
-* Hide noexcept function_traits specializations from Doxygen (`#3367 <https://github.com/ros2/rclcpp/issues/3367>`_)
-* Tighten a few rclcpp tests and remove test dead code (`#3355 <https://github.com/ros2/rclcpp/issues/3355>`_)
-* Fix data race in IntraProcessManager::lowest_available_capacity (`#3361 <https://github.com/ros2/rclcpp/issues/3361>`_)
-* Removed unused rosidl typesupport (`#3345 <https://github.com/ros2/rclcpp/issues/3345>`_)
-* Fix crash in ~Executor for executors using the minimal constructor (`#3350 <https://github.com/ros2/rclcpp/issues/3350>`_)
-* Remove unused stop_sleeping\_ flag from Clock (`#3347 <https://github.com/ros2/rclcpp/issues/3347>`_)
-* Remove unused NotNull helper, NodeParameters::node_logging\_ and node_name_old (`#3351 <https://github.com/ros2/rclcpp/issues/3351>`_)
-* Remove redundant checks and an unused forward declaration (`#3352 <https://github.com/ros2/rclcpp/issues/3352>`_)
-* Remove unused test messages left over from topic statistics (`#3346 <https://github.com/ros2/rclcpp/issues/3346>`_)
-* Fix use-after-free of removed timers in EventsCBGExecutor (`#3315 <https://github.com/ros2/rclcpp/issues/3315>`_)
-* Don't let exceptions escape destructors (`#3278 <https://github.com/ros2/rclcpp/issues/3278>`_)
-* test :- add test for subscriber queue size behavior (Fixes `#421 <https://github.com/ros2/rclcpp/issues/421>`_) (`#3299 <https://github.com/ros2/rclcpp/issues/3299>`_)
-* Support noexcept callables in function_traits (`#3322 <https://github.com/ros2/rclcpp/issues/3322>`_)
-* Add const reference service callback signatures (`#3269 <https://github.com/ros2/rclcpp/issues/3269>`_)
-* Remove libstatistics_collector from rclcpp QUALITY_DECLARATION (`#3316 <https://github.com/ros2/rclcpp/issues/3316>`_)
-* Remove ament_export_include_directories and ament_export_libraries calls (`#3305 <https://github.com/ros2/rclcpp/issues/3305>`_)
-* feat: Added new statistics interface / removed statistics publisher (`#3203 <https://github.com/ros2/rclcpp/issues/3203>`_)
-* Preserve wait-set ownership when removal fails (`#3294 <https://github.com/ros2/rclcpp/issues/3294>`_)
-* feat(EventsCBGExecutor): Added worker queue (`#3277 <https://github.com/ros2/rclcpp/issues/3277>`_)
-* Test matched events after count queries (`#3279 <https://github.com/ros2/rclcpp/issues/3279>`_)
-* Use the SPDX identifier Apache-2.0 in package.xml license tags (`#3284 <https://github.com/ros2/rclcpp/issues/3284>`_)
-* missing include (`#3274 <https://github.com/ros2/rclcpp/issues/3274>`_)
-* Don't let malformed set_parameters requests crash the node (`#3256 <https://github.com/ros2/rclcpp/issues/3256>`_)
-* fix: Improved thread usage under congestion (`#3258 <https://github.com/ros2/rclcpp/issues/3258>`_)
-* Add const to ServiceBase::get_service_name (`#3253 <https://github.com/ros2/rclcpp/issues/3253>`_)
-* rclcpp tests: Granular includes and include what you use (`#3249 <https://github.com/ros2/rclcpp/issues/3249>`_)
-* Avoid unnecessary shared_ptr allocation for last_time_msg\_ in ClocksState (`#3248 <https://github.com/ros2/rclcpp/issues/3248>`_)
-* Contributors: Aarav Anand, Alejandro Hernández Cordero, Arman Hosseini, Bas Zalmstra, Dave Coleman, Janosch Machowinski, KR Ravindra, Maurice Alexander Purnawan, Michael Carroll, Miko Parkkinen, R Kent James, Tomoya Fujita, Vojtech Spurny, pum1k, 渠超胜
+* Fix loaned message ownership transfer by returning loans via shared_ptr custom deleter (`#3280 <https://github.com/ros2/rclcpp//issues/3280>`_) (`#3376 <https://github.com/ros2/rclcpp//issues/3376>`_)
+* Fix possible data race while calling has_ready_entities in EventsCBGExecutor (`#3288 <https://github.com/ros2/rclcpp//issues/3288>`_) (`#3371 <https://github.com/ros2/rclcpp//issues/3371>`_)
+* Don't let exceptions escape destructors (backport `#3278 <https://github.com/ros2/rclcpp//issues/3278>`_) (`#3356 <https://github.com/ros2/rclcpp//issues/3356>`_)
+* Don't let malformed set_parameters requests crash the node (backport `#3256 <https://github.com/ros2/rclcpp//issues/3256>`_) (`#3264 <https://github.com/ros2/rclcpp//issues/3264>`_)
+* Reject incompatible parameter range constraints (`#3243 <https://github.com/ros2/rclcpp//issues/3243>`_) (`#3254 <https://github.com/ros2/rclcpp//issues/3254>`_)
+* Contributors: mergify[bot]
 
-33.1.0 (2026-08-31)
+32.0.3 (2026-08-31)
 -------------------
-* Reject incompatible parameter range constraints (`#3243 <https://github.com/ros2/rclcpp/issues/3243>`_)
-* cleanup headers (`#3238 <https://github.com/ros2/rclcpp/issues/3238>`_)
-* Fix possible race condition with reentrant callback groups in EventsCBGExecutor scheduler (`#3234 <https://github.com/ros2/rclcpp/issues/3234>`_)
-* Add wait_for_message API that relies on node interfaces (`#3230 <https://github.com/ros2/rclcpp/issues/3230>`_)
-* Add test for infinite value in float range bound (`#3218 <https://github.com/ros2/rclcpp/issues/3218>`_)
-* Add RCLCPP\_*_FORMAT logging macros  (`#2263 <https://github.com/ros2/rclcpp/issues/2263>`_)
-* fix: prevent double-shutdown in rclcpp::Context (`#3220 <https://github.com/ros2/rclcpp/issues/3220>`_)
-* Move get_log_directory to improve compilation time (`#3214 <https://github.com/ros2/rclcpp/issues/3214>`_)
-* honor cancel() issued before spin_until_future_complete(). (`#3174 <https://github.com/ros2/rclcpp/issues/3174>`_)
-* Contributors: Alejandro Hernández Cordero, Nathan Wiebe Neufeldt, Skyler Medeiros, Tomoya Fujita, aiqubits, pum1k, yadunund
+* Add wait_for_message overload using node interfaces (backport `#3230 <https://github.com/ros2/rclcpp/issues/3230>`_) (`#3233 <https://github.com/ros2/rclcpp/issues/3233>`_)
+* Fix possible race condition with reentrant callback groups in EventsCBGExecutor scheduler (`#3234 <https://github.com/ros2/rclcpp/issues/3234>`_) (`#3235 <https://github.com/ros2/rclcpp/issues/3235>`_)
+* address context shutdown racy condition. (`#3219 <https://github.com/ros2/rclcpp/issues/3219>`_)
+* Contributors: Tomoya Fujita, mergify[bot]
 
-33.0.3 (2026-07-28)
+32.0.2 (2026-07-28)
 -------------------
-* Restore direct cassert include in wait_result.hpp (`#3212 <https://github.com/ros2/rclcpp/issues/3212>`_)
-* Qualify ShutdownCallbackHandle in context.cpp (`#3208 <https://github.com/ros2/rclcpp/issues/3208>`_)
-* Add test for transient-local delivery with unbounded uint8 messages (`#3195 <https://github.com/ros2/rclcpp/issues/3195>`_)
-* Deprecate the experimental EventsExecutor (`#3192 <https://github.com/ros2/rclcpp/issues/3192>`_)
-* add support for reentrant callback group to EventsCBGExecutor (`#3178 <https://github.com/ros2/rclcpp/issues/3178>`_)
-* Contributors: Arman Hosseini, CY Chen, Skyler Medeiros, Tobias Fischer, Tyler Gibbs
+* Add test for transient-local delivery with unbounded uint8 messages (`#3195 <https://github.com/ros2/rclcpp/issues/3195>`_) (`#3202 <https://github.com/ros2/rclcpp/issues/3202>`_)
+* add support for reentrant callback group to EventsCBGExecutor (`#3178 <https://github.com/ros2/rclcpp/issues/3178>`_) (`#3200 <https://github.com/ros2/rclcpp/issues/3200>`_)
+* Contributors: mergify[bot]
 
-33.0.2 (2026-07-02)
+32.0.1 (2026-07-02)
 -------------------
-* Optimize header include (`#3179 <https://github.com/ros2/rclcpp/issues/3179>`_)
-* Move implementation from hpp to cpp (`#3177 <https://github.com/ros2/rclcpp/issues/3177>`_)
-* test: add regression test for KEEP_ALL QoS with transient-local caching (`#3152 <https://github.com/ros2/rclcpp/issues/3152>`_)
-* Fixed flaky test busy waiting test (`#3155 <https://github.com/ros2/rclcpp/issues/3155>`_)
-* node_parameters: reject non-finite values in floating-point range check (`#3143 <https://github.com/ros2/rclcpp/issues/3143>`_)
-* Contributors: Alejandro Hernández Cordero, Janosch Machowinski, Tony Najjar, bartalor
-
-33.0.1 (2026-05-22)
--------------------
-* add event_type_is_supported() for Publisher/Subscription. (`#3132 <https://github.com/ros2/rclcpp//issues/3132>`_)
-* chore: remove outdated TODO in GenericClient (`#3146 <https://github.com/ros2/rclcpp//issues/3146>`_)
-* chore: fix typo in test_time_source.cpp (`#3145 <https://github.com/ros2/rclcpp//issues/3145>`_)
-* Contributors: Pietro Gelmini, Tomoya Fujita
-
-33.0.0 (2026-05-07)
--------------------
-* Deprecate memory strategy (`#3136 <https://github.com/ros2/rclcpp/issues/3136>`_)
-* Cleanups headers and fix wording (`#3138 <https://github.com/ros2/rclcpp/issues/3138>`_)
-* Contributors: Alejandro Hernández Cordero, Janosch Machowinski
+* node_parameters: reject non-finite values in floating-point range check (`#3143 <https://github.com/ros2/rclcpp/issues/3143>`_) (`#3161 <https://github.com/ros2/rclcpp/issues/3161>`_)
+* chore: fix typo in test_time_source.cpp (`#3145 <https://github.com/ros2/rclcpp/issues/3145>`_) (`#3147 <https://github.com/ros2/rclcpp/issues/3147>`_)
+* Deprecate memory strategy (`#3136 <https://github.com/ros2/rclcpp/issues/3136>`_) (`#3141 <https://github.com/ros2/rclcpp/issues/3141>`_)
+* Contributors: mergify[bot]
 
 32.0.0 (2026-04-30)
 -------------------

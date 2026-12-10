@@ -14,16 +14,12 @@
 
 #include <gtest/gtest.h>
 
-#include <chrono>
-#include <memory>
 #include <string>
+#include <memory>
 #include <utility>
 
-#include "rclcpp/create_client.hpp"
 #include "rclcpp/exceptions.hpp"
-#include "rclcpp/node.hpp"
-#include "rclcpp/qos.hpp"
-#include "rclcpp/utilities.hpp"
+#include "rclcpp/rclcpp.hpp"
 
 #include "rcl_interfaces/srv/list_parameters.hpp"
 
@@ -139,7 +135,7 @@ TEST_F(TestClient, construct_with_rcl_error) {
   }
   {
     // reset() is required for this one
-    auto mock = mocking_utils::inject_on_return("lib:rclcpp", rcl_client_fini, RCL_RET_ERROR);
+    auto mock = mocking_utils::patch_and_return("lib:rclcpp", rcl_client_fini, RCL_RET_ERROR);
     EXPECT_NO_THROW(node->create_client<test_msgs::srv::Empty>("service").reset());
   }
 }

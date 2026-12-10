@@ -15,29 +15,16 @@
 #include <rcl/service_introspection.h>
 #include <rmw/rmw.h>
 
-#include <array>
 #include <chrono>
-#include <iterator>
 #include <map>
-#include <memory>
 #include <string>
-#include <thread>
-#include <utility>
-#include <vector>
 
 #include "gmock/gmock.h"
-#include "rclcpp/client.hpp"
+#include "rclcpp/rclcpp.hpp"
 #include "rclcpp/exceptions.hpp"
-#include "rclcpp/executors/single_threaded_executor.hpp"
-#include "rclcpp/future_return_code.hpp"
 #include "rclcpp/logging.hpp"
-#include "rclcpp/node.hpp"
 #include "rclcpp/node_options.hpp"
 #include "rclcpp/parameter.hpp"
-#include "rclcpp/qos.hpp"
-#include "rclcpp/service.hpp"
-#include "rclcpp/subscription.hpp"
-#include "rclcpp/utilities.hpp"
 
 #include "../mocking_utils/patch.hpp"
 #include "../utils/rclcpp_gtest_macros.hpp"
@@ -430,18 +417,4 @@ TEST_F(TestServiceIntrospection, service_introspection_enable_disable_event_cont
         break;
     }
   }
-}
-
-TEST_F(TestServiceIntrospection, introspection_keeps_clock_alive)
-{
-  // The introspection publisher uses the clock while the service/client are finalized, so the
-  // service/client must keep it alive even if the caller drops its reference first.
-  auto clock = std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);
-  client->configure_introspection(clock, rclcpp::ServicesQoS(), RCL_SERVICE_INTROSPECTION_METADATA);
-  service->configure_introspection(
-    clock, rclcpp::ServicesQoS(), RCL_SERVICE_INTROSPECTION_METADATA);
-  clock.reset();
-
-  client.reset();
-  service.reset();
 }

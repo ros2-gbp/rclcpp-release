@@ -15,16 +15,10 @@
 #include <gtest/gtest.h>
 #include <memory>
 
-#include <stdexcept>
-
-#include "rclcpp/context.hpp"
 #include "rclcpp/contexts/default_context.hpp"
-#include "rclcpp/exceptions.hpp"
 #include "rclcpp/graph_listener.hpp"
-#include "rclcpp/node.hpp"
 #include "rclcpp/node_interfaces/node_graph.hpp"
-#include "rclcpp/node_interfaces/node_graph_interface.hpp"
-#include "rclcpp/utilities.hpp"
+#include "rclcpp/rclcpp.hpp"
 
 #include "../mocking_utils/patch.hpp"
 #include "../utils/rclcpp_gtest_macros.hpp"
@@ -162,8 +156,6 @@ TEST_F(TestGraphListener, error_run_graph_listener_mock_wait_set_clear) {
   RCLCPP_EXPECT_THROW_EQ(
     graph_listener_test->run_protected(),
     std::runtime_error("failed to clear wait set: error not set"));
-  // the wait set was initialized by hand, release it
-  graph_listener_test->mock_cleanup_wait_set();
 }
 
 TEST_F(TestGraphListener, error_run_graph_listener_mock_wait_set_add_guard_condition) {
@@ -176,8 +168,6 @@ TEST_F(TestGraphListener, error_run_graph_listener_mock_wait_set_add_guard_condi
   RCLCPP_EXPECT_THROW_EQ(
     graph_listener_test->run_protected(),
     std::runtime_error("failed to add guard condition to wait set: error not set"));
-  // the wait set was initialized by hand, release it
-  graph_listener_test->mock_cleanup_wait_set();
 }
 
 TEST_F(TestGraphListener, error_run_graph_listener_mock_wait_error) {
@@ -190,8 +180,6 @@ TEST_F(TestGraphListener, error_run_graph_listener_mock_wait_error) {
   RCLCPP_EXPECT_THROW_EQ(
     graph_listener_test->run_protected(),
     std::runtime_error("failed to wait on wait set: error not set"));
-  // the wait set was initialized by hand, release it
-  graph_listener_test->mock_cleanup_wait_set();
 }
 
 TEST_F(TestGraphListener, error_run_graph_listener_mock_wait_timeout) {
@@ -204,8 +192,6 @@ TEST_F(TestGraphListener, error_run_graph_listener_mock_wait_timeout) {
   RCLCPP_EXPECT_THROW_EQ(
     graph_listener_test->run_protected(),
     std::runtime_error("rcl_wait unexpectedly timed out"));
-  // the wait set was initialized by hand, release it
-  graph_listener_test->mock_cleanup_wait_set();
 }
 
 /* Add/Remove node usage */
@@ -280,14 +266,14 @@ TEST_F(TestGraphListener, test_graph_listener_shutdown_wait_fini_error_throw) {
   auto graph_listener_test =
     std::make_shared<TestGraphListenerProtectedMethods>(global_context);
 
-  graph_listener_test->start_if_not_started();
+  graph_listener()->start_if_not_started();
 
   {
     auto mock_wait_set_fini = mocking_utils::patch_and_return(
       "lib:rclcpp", rcl_wait_set_fini, RCL_RET_ERROR);
 
     RCLCPP_EXPECT_THROW_EQ(
-      graph_listener_test->shutdown(),
+      graph_listener()->shutdown(),
       std::runtime_error("failed to finalize wait set: error not set"));
   }
 

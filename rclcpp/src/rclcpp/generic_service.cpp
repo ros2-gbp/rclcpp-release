@@ -14,9 +14,6 @@
 
 #include "rclcpp/generic_service.hpp"
 
-#include "rclcpp/exceptions.hpp"
-#include "rclcpp/logging.hpp"
-
 namespace rclcpp
 {
 GenericService::GenericService(
@@ -115,11 +112,9 @@ GenericService::create_request()
   request_members_->init_function(request, rosidl_runtime_cpp::MessageInitialization::ZERO);
   return std::shared_ptr<void>(
     request,
-    // Don't capture this: the object can outlive the service. ts_lib keeps the
-    // type support library loaded until fini_function runs.
-    [members = request_members_, ts_lib = ts_lib_](void * p)
+    [this](void * p)
     {
-      members->fini_function(p);
+      request_members_->fini_function(p);
       delete[] reinterpret_cast<uint8_t *>(p);
     });
 }
@@ -131,11 +126,9 @@ GenericService::create_response()
   response_members_->init_function(response, rosidl_runtime_cpp::MessageInitialization::ZERO);
   return std::shared_ptr<void>(
     response,
-    // Don't capture this: the object can outlive the service. ts_lib keeps the
-    // type support library loaded until fini_function runs.
-    [members = response_members_, ts_lib = ts_lib_](void * p)
+    [this](void * p)
     {
-      members->fini_function(p);
+      response_members_->fini_function(p);
       delete[] reinterpret_cast<uint8_t *>(p);
     });
 }
@@ -159,7 +152,7 @@ GenericService::handle_request(
 }
 
 void
-GenericService::send_response(rmw_request_id_t & req_id, const SharedResponse & response)
+GenericService::send_response(rmw_request_id_t & req_id, SharedResponse & response)
 {
   rcl_ret_t ret = rcl_send_response(get_service_handle().get(), &req_id, response.get());
 

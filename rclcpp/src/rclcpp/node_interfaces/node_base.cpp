@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <algorithm>
 #include <string>
 #include <limits>
 #include <memory>
@@ -41,9 +40,11 @@ NodeBase::NodeBase(
   rclcpp::Context::SharedPtr context,
   const rcl_node_options_t & rcl_node_options,
   bool use_intra_process_default,
+  bool enable_topic_statistics_default,
   rclcpp::CallbackGroup::SharedPtr default_callback_group)
 : context_(std::move(context)),
   use_intra_process_default_(use_intra_process_default),
+  enable_topic_statistics_default_(enable_topic_statistics_default),
   node_handle_(nullptr),
   default_callback_group_(std::move(default_callback_group)),
   associated_with_executor_(false),
@@ -225,12 +226,6 @@ NodeBase::create_callback_group(
     automatically_add_to_executor_with_node);
   std::lock_guard<std::mutex> lock(callback_groups_mutex_);
   callback_groups_.push_back(group);
-  callback_groups_.erase(
-    std::remove_if(
-      callback_groups_.begin(),
-      callback_groups_.end(),
-      [](const rclcpp::CallbackGroup::WeakPtr & x) {return x.expired();}),
-    callback_groups_.end());
 
   // This guard condition is generally used to signal to this node's executor that a callback
   // group has been added that should be considered for new entities.
@@ -304,6 +299,12 @@ bool
 NodeBase::get_use_intra_process_default() const
 {
   return use_intra_process_default_;
+}
+
+bool
+NodeBase::get_enable_topic_statistics_default() const
+{
+  return enable_topic_statistics_default_;
 }
 
 std::string
