@@ -2,6 +2,9 @@
 Changelog for package rclcpp_lifecycle
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+33.2.2 (2026-12-09)
+-------------------
+
 33.2.1 (2026-12-04)
 -------------------
 * Call the real fini function in tests that inject a fini error (`#3458 <https://github.com/ros2/rclcpp/issues/3458>`_)
