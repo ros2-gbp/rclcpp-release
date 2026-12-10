@@ -1,8 +1,9 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.20)
 
 project(rclcpp_action)
 
 find_package(ament_cmake_ros REQUIRED)
+find_package(ament_cmake_ros_core REQUIRED)
 find_package(action_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rcl REQUIRED)
@@ -10,11 +11,6 @@ find_package(rcl_action REQUIRED)
 find_package(rcpputils REQUIRED)
 find_package(rosidl_runtime_c REQUIRED)
 
-# Default to C++17
-if(NOT CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 17)
-  set(CMAKE_CXX_STANDARD_REQUIRED ON)
-endif()
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(
     -Wall -Wextra -Wpedantic -Wnon-virtual-dtor -Woverloaded-virtual
@@ -23,10 +19,11 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 add_library(${PROJECT_NAME}
-  src/client.cpp
+  src/client_base.cpp
   src/create_generic_client.cpp
   src/generic_client.cpp
   src/generic_client_goal_handle.cpp
+  src/graph.cpp
   src/qos.cpp
   src/server.cpp
   src/server_goal_handle.cpp
@@ -37,11 +34,14 @@ target_include_directories(${PROJECT_NAME}
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
   "$<INSTALL_INTERFACE:include/${PROJECT_NAME}>")
 target_link_libraries(${PROJECT_NAME} PUBLIC
-  ${action_msgs_TARGETS}
+  action_msgs::action_msgs
   rcl::rcl
   rcl_action::rcl_action
   rclcpp::rclcpp
   rosidl_runtime_c::rosidl_runtime_c
+  # Note we link public on purpose, as we want to export
+  # the used C++ version as minimum to all consuming packages
+  ament_cmake_ros_core::ament_ros_defaults
 )
 target_link_libraries(${PROJECT_NAME} PRIVATE
   rcpputils::rcpputils
@@ -64,10 +64,6 @@ install(
   RUNTIME DESTINATION bin
 )
 
-# Export old-style CMake variables
-ament_export_include_directories("include/${PROJECT_NAME}")
-ament_export_libraries(${PROJECT_NAME})
-
 # Export modern CMake targets
 ament_export_targets(${PROJECT_NAME})
 
@@ -76,13 +72,13 @@ ament_export_dependencies(action_msgs rcl_action rclcpp rosidl_runtime_c)
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(ament_lint_auto REQUIRED)
-  # Give cppcheck hints about macro definitions coming from outside this package
-  set(ament_cmake_cppcheck_ADDITIONAL_INCLUDE_DIRS ${rclcpp_INCLUDE_DIRS})
+  find_package(mimick_vendor REQUIRED)
   ament_lint_auto_find_test_dependencies()
 
   add_subdirectory(test/benchmark)
 
   ament_add_gtest(test_client test/test_client.cpp TIMEOUT 180)
+  ament_add_test_label(test_client mimick)
   if(TARGET test_client)
     target_link_libraries(test_client
       ${PROJECT_NAME}
@@ -91,7 +87,7 @@ if(BUILD_TESTING)
       rcl_action::rcl_action
       rclcpp::rclcpp
       rcutils::rcutils
-      ${test_msgs_TARGETS}
+      test_msgs::test_msgs
     )
   endif()
 
@@ -105,30 +101,42 @@ if(BUILD_TESTING)
       rcl_action::rcl_action
       rclcpp::rclcpp
       rcutils::rcutils
-      ${test_msgs_TARGETS}
+      test_msgs::test_msgs
+    )
+  endif()
+
+  ament_add_gtest(test_graph test/test_graph.cpp TIMEOUT 180)
+  if(TARGET test_graph)
+    target_link_libraries(test_graph
+      ${PROJECT_NAME}
+      rcl::rcl
+      rcl_action::rcl_action
+      rclcpp::rclcpp
+      test_msgs::test_msgs
     )
   endif()
 
   ament_add_gtest(test_server test/test_server.cpp TIMEOUT 180)
+  ament_add_test_label(test_server mimick)
   if(TARGET test_server)
     target_link_libraries(test_server
       ${PROJECT_NAME}
       mimick
       rcl_action::rcl_action
       rclcpp::rclcpp
-      rcpputils::rcpputils
-      ${test_msgs_TARGETS}
+      test_msgs::test_msgs
     )
   endif()
 
   ament_add_gtest(test_server_goal_handle test/test_server_goal_handle.cpp)
+  ament_add_test_label(test_server_goal_handle mimick)
   if(TARGET test_server_goal_handle)
     target_link_libraries(test_server_goal_handle
       ${PROJECT_NAME}
-      ${action_msgs_TARGETS}
+      action_msgs::action_msgs
       mimick
       rclcpp::rclcpp
-      ${test_msgs_TARGETS}
+      test_msgs::test_msgs
     )
   endif()
 
@@ -136,7 +144,7 @@ if(BUILD_TESTING)
   if(TARGET test_traits)
     target_link_libraries(test_traits
       ${PROJECT_NAME}
-      ${test_msgs_TARGETS}
+      test_msgs::test_msgs
     )
   endif()
 
@@ -144,7 +152,7 @@ if(BUILD_TESTING)
   if(TARGET test_types)
     target_link_libraries(test_types
       ${PROJECT_NAME}
-      ${test_msgs_TARGETS}
+      test_msgs::test_msgs
     )
   endif()
 endif()

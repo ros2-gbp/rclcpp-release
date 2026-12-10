@@ -68,8 +68,6 @@
  *
  * - Executors (responsible for execution of callbacks through a blocking spin):
  *   - rclcpp::spin()
- *   - rclcpp::spin_some()
- *   - rclcpp::spin_until_future_complete()
  *   - rclcpp::executors::SingleThreadedExecutor
  *   - rclcpp::executors::SingleThreadedExecutor::add_node()
  *   - rclcpp::executors::SingleThreadedExecutor::spin()
@@ -117,6 +115,9 @@
  *   - rclcpp::Logger
  *   - rclcpp/logger.hpp
  *   - rclcpp::Node::get_logger()
+ * - Logging directory:
+ *   - rclcpp::get_log_directory()
+ *   - rclcpp/log_directory.hpp
  *
  * Finally, there are many internal API's and utilities:
  *
@@ -147,10 +148,7 @@
  *   - rclcpp::GenericSubscription
  *   - rclcpp/generic_subscription.hpp
  * - Memory management tools:
- *   - rclcpp/memory_strategies.hpp
- *   - rclcpp/memory_strategy.hpp
  *   - rclcpp/message_memory_strategy.hpp
- *   - rclcpp/strategies/allocator_memory_strategy.hpp
  *   - rclcpp/strategies/message_pool_memory_strategy.hpp
  * - Context object which is shared amongst multiple Nodes:
  *   - rclcpp::Context
@@ -181,6 +179,7 @@
 #include "rclcpp/parameter_event_handler.hpp"
 #include "rclcpp/parameter.hpp"
 #include "rclcpp/parameter_service.hpp"
+#include "rclcpp/parameter_descriptor_wrapper.hpp"
 #include "rclcpp/rate.hpp"
 #include "rclcpp/time.hpp"
 #include "rclcpp/utilities.hpp"

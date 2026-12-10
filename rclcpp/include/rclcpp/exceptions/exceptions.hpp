@@ -15,6 +15,8 @@
 #ifndef RCLCPP__EXCEPTIONS__EXCEPTIONS_HPP_
 #define RCLCPP__EXCEPTIONS__EXCEPTIONS_HPP_
 
+#include <exception>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -98,6 +100,15 @@ public:
   InvalidServiceNameError(const char * namespace_, const char * error_msg, size_t invalid_index)
   : NameValidationError("service name", namespace_, error_msg, invalid_index)
   {}
+};
+
+class InvalidServiceTypeError : public std::runtime_error
+{
+public:
+  InvalidServiceTypeError()
+  : std::runtime_error("Service type is invalid.") {}
+  explicit InvalidServiceTypeError(const std::string & msg)
+  : std::runtime_error(msg) {}
 };
 
 class UnimplementedError : public std::runtime_error

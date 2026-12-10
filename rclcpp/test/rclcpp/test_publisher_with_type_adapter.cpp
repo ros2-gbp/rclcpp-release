@@ -16,14 +16,24 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 #include "rclcpp/exceptions.hpp"
+#include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp/loaned_message.hpp"
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/message_info.hpp"
+#include "rclcpp/node.hpp"
+#include "rclcpp/node_options.hpp"
+#include "rclcpp/publisher_options.hpp"
+#include "rclcpp/subscription.hpp"
+#include "rclcpp/type_adapter.hpp"
+#include "rclcpp/utilities.hpp"
 
 #include "rclcpp/msg/large_message.hpp"
 #include "rclcpp/msg/string.hpp"
@@ -88,21 +98,18 @@ struct TypeAdapter<int, rclcpp::msg::String>
 
   static void
   convert_to_ros_message(
-    const custom_type & source,
-    ros_message_type & destination)
+    [[maybe_unused]] const custom_type & source,
+    [[maybe_unused]] ros_message_type & destination)
   {
-    (void) source;
-    (void) destination;
     throw std::runtime_error("This should not happen");
   }
 
   static void
   convert_to_custom(
-    const ros_message_type & source,
-    custom_type & destination)
+    [[maybe_unused]] const ros_message_type & source,
+    [[maybe_unused]] custom_type & destination)
   {
-    (void) source;
-    (void) destination;
+    // This function is intentionally left empty.
   }
 };
 
@@ -165,9 +172,9 @@ TEST_F(TestPublisher, conversion_exception_is_passed_up) {
     options.use_intra_process_comms(is_intra_process);
 
     auto callback =
-      [](const rclcpp::msg::String::ConstSharedPtr msg) -> void
+      []([[maybe_unused]] const rclcpp::msg::String::ConstSharedPtr msg) -> void
       {
-        (void)msg;
+        // This function is intentionally left empty.
       };
 
     auto node = std::make_shared<rclcpp::Node>("my_node", "/ns", options);

@@ -74,29 +74,23 @@ struct FunctionObjectOneIntOneChar
 
 struct ObjectMember
 {
-  int callback_one_bool(bool a)
+  int callback_one_bool([[maybe_unused]] bool a)
   {
-    (void)a;
     return 7;
   }
 
-  int callback_one_bool_const(bool a) const
+  int callback_one_bool_const([[maybe_unused]] bool a) const
   {
-    (void)a;
     return 7;
   }
 
-  int callback_two_bools(bool a, bool b)
+  int callback_two_bools([[maybe_unused]] bool a, [[maybe_unused]] bool b)
   {
-    (void)a;
-    (void)b;
     return 8;
   }
 
-  int callback_one_bool_one_float(bool a, float b)
+  int callback_one_bool_one_float([[maybe_unused]] bool a, [[maybe_unused]] float b)
   {
-    (void)a;
-    (void)b;
     return 9;
   }
 };
@@ -212,20 +206,15 @@ TEST(TestFunctionTraits, arity) {
       return 0;
     };
 
-  auto lambda_one_int = [](int one) {
-      (void)one;
+  auto lambda_one_int = []([[maybe_unused]] int one) {
       return 1;
     };
 
-  auto lambda_two_ints = [](int one, int two) {
-      (void)one;
-      (void)two;
+  auto lambda_two_ints = []([[maybe_unused]] int one, [[maybe_unused]] int two) {
       return 2;
     };
 
-  auto lambda_one_int_one_char = [](int one, char two) {
-      (void)one;
-      (void)two;
+  auto lambda_one_int_one_char = []([[maybe_unused]] int one, [[maybe_unused]] char two) {
       return 3;
     };
 
@@ -303,20 +292,15 @@ TEST(TestFunctionTraits, argument_types) {
     >::value, "Functor accepts a char as second argument");
 
   // Test lambdas
-  auto lambda_one_int = [](int one) {
-      (void)one;
+  auto lambda_one_int = []([[maybe_unused]] int one) {
       return 1;
     };
 
-  auto lambda_two_ints = [](int one, int two) {
-      (void)one;
-      (void)two;
+  auto lambda_two_ints = []([[maybe_unused]] int one, [[maybe_unused]] int two) {
       return 2;
     };
 
-  auto lambda_one_int_one_char = [](int one, char two) {
-      (void)one;
-      (void)two;
+  auto lambda_one_int_one_char = []([[maybe_unused]] int one, [[maybe_unused]]  char two) {
       return 3;
     };
 
@@ -533,22 +517,17 @@ TEST(TestFunctionTraits, check_arguments) {
     "Functor accepts an int and a char as arguments");
 
   // Test lambdas
-  auto lambda_one_int = [](int one) {
-      (void)one;
+  auto lambda_one_int = []([[maybe_unused]] int one) {
       return 1;
     };
   (void)lambda_one_int;  // to quiet clang
 
-  auto lambda_two_ints = [](int one, int two) {
-      (void)one;
-      (void)two;
+  auto lambda_two_ints = []([[maybe_unused]] int one, [[maybe_unused]] int two) {
       return 2;
     };
   (void)lambda_two_ints;  // to quiet clang
 
-  auto lambda_one_int_one_char = [](int one, char two) {
-      (void)one;
-      (void)two;
+  auto lambda_one_int_one_char = []([[maybe_unused]] int one, [[maybe_unused]]  char two) {
       return 3;
     };
   (void)lambda_one_int_one_char;  // to quiet clang
@@ -603,14 +582,11 @@ TEST(TestFunctionTraits, check_arguments) {
    Tests that same_arguments work.
 */
 TEST(TestFunctionTraits, same_arguments) {
-  auto lambda_one_int = [](int one) {
-      (void)one;
+  auto lambda_one_int = []([[maybe_unused]] int one) {
       return 1;
     };
 
-  auto lambda_two_ints = [](int one, int two) {
-      (void)one;
-      (void)two;
+  auto lambda_two_ints = []([[maybe_unused]] int one, [[maybe_unused]]  int two) {
       return 1;
     };
 
@@ -658,8 +634,7 @@ TEST(TestFunctionTraits, return_type) {
     "Functor return ints");
 
   // Test lambda
-  auto lambda_one_int_return_double = [](int one) -> double {
-      (void)one;
+  auto lambda_one_int_return_double = []([[maybe_unused]] int one) -> double {
       return 1.0;
     };
 
@@ -697,20 +672,15 @@ TEST(TestFunctionTraits, sfinae_match) {
       return 0;
     };
 
-  auto lambda_one_int = [](int one) {
-      (void)one;
+  auto lambda_one_int = []([[maybe_unused]] int one) {
       return 1;
     };
 
-  auto lambda_two_ints = [](int one, int two) {
-      (void)one;
-      (void)two;
+  auto lambda_two_ints = []([[maybe_unused]] int one, [[maybe_unused]]  int two) {
       return 2;
     };
 
-  auto lambda_one_int_one_char = [](int one, char two) {
-      (void)one;
-      (void)two;
+  auto lambda_one_int_one_char = []([[maybe_unused]] int one, [[maybe_unused]]  char two) {
       return 3;
     };
 
@@ -763,4 +733,66 @@ TEST_F(TestMember, bind_member_functor) {
     rclcpp::function_traits::check_arguments<decltype(bind_member_functor), int, float,
     std::string>::value,
     "Functor accepts an int, a float and a string as arguments");
+}
+
+// NOLINTNEXTLINE(readability/casting)
+int func_one_int_noexcept(int) noexcept
+{
+  return 1;
+}
+
+struct ObjectMemberNoexcept
+{
+  // NOLINTNEXTLINE(readability/casting)
+  void callback_one_int(int) noexcept {}
+  void callback_one_int_const(int) const noexcept {}
+};
+
+/*
+   Regression test for https://github.com/ros2/rclcpp/issues/2654: noexcept is part of the
+   function type since C++17, so noexcept callables need their own specializations.
+*/
+TEST(TestFunctionTraits, noexcept_callables) {
+  static_assert(
+    rclcpp::function_traits::check_arguments<decltype(func_one_int_noexcept), int>::value,
+    "noexcept free function accepts an int");
+
+  static_assert(
+    rclcpp::function_traits::check_arguments<decltype(&func_one_int_noexcept), int>::value,
+    "noexcept function pointer accepts an int");
+
+  // NOLINTNEXTLINE(readability/casting)
+  auto lambda_one_int_noexcept = [](int) noexcept {};
+  static_assert(
+    rclcpp::function_traits::check_arguments<decltype(lambda_one_int_noexcept), int>::value,
+    "noexcept lambda accepts an int");
+
+  ObjectMemberNoexcept object_member;
+
+  auto bind_one_int = std::bind(
+    &ObjectMemberNoexcept::callback_one_int, &object_member, std::placeholders::_1);
+  (void)bind_one_int;  // to quiet clang
+  static_assert(
+    rclcpp::function_traits::check_arguments<decltype(bind_one_int), int>::value,
+    "std::bind of a noexcept method accepts an int");
+
+  auto bind_one_int_const = std::bind(
+    &ObjectMemberNoexcept::callback_one_int_const, &object_member, std::placeholders::_1);
+  (void)bind_one_int_const;  // to quiet clang
+  static_assert(
+    rclcpp::function_traits::check_arguments<decltype(bind_one_int_const), int>::value,
+    "std::bind of a const noexcept method accepts an int");
+
+  auto bind_free_noexcept = std::bind(func_one_int_noexcept, std::placeholders::_1);
+  (void)bind_free_noexcept;  // to quiet clang
+  static_assert(
+    rclcpp::function_traits::check_arguments<decltype(bind_free_noexcept), int>::value,
+    "std::bind of a noexcept free function accepts an int");
+
+  static_assert(
+    std::is_same<
+      int,
+      rclcpp::function_traits::function_traits<
+        decltype(func_one_int_noexcept)>::return_type
+    >::value, "noexcept free function returns an int");
 }

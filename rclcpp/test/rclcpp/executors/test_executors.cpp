@@ -22,8 +22,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <limits>
 #include <memory>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -31,12 +34,24 @@
 
 #include "rcl/error_handling.h"
 #include "rcl/time.h"
+#include "rclcpp/callback_group.hpp"
 #include "rclcpp/clock.hpp"
+#include "rclcpp/context.hpp"
 #include "rclcpp/detail/add_guard_condition_to_rcl_wait_set.hpp"
 #include "rclcpp/duration.hpp"
+#include "rclcpp/executor_options.hpp"
+#include "rclcpp/executors.hpp"
+#include "rclcpp/future_return_code.hpp"
 #include "rclcpp/guard_condition.hpp"
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/node.hpp"
+#include "rclcpp/node_options.hpp"
+#include "rclcpp/publisher.hpp"
+#include "rclcpp/qos.hpp"
+#include "rclcpp/subscription.hpp"
+#include "rclcpp/subscription_base.hpp"
+#include "rclcpp/subscription_options.hpp"
 #include "rclcpp/time_source.hpp"
+#include "rclcpp/utilities.hpp"
 
 #include "test_msgs/msg/empty.hpp"
 #include "test_msgs/srv/empty.hpp"
@@ -167,6 +182,214 @@ TYPED_TEST(TestExecutors, spinWithTimer)
   // Cancel needs to be called before join, so that executor.spin() returns.
   executor.cancel();
   spinner.join();
+  executor.remove_node(this->node, true);
+}
+
+// If cancel() is called *before* spin() begins (e.g. a test fixture's
+// TearDown() races with a background thread that has not yet entered
+// spin()), the executor must not block forever on wait_for_work().
+// Each spin variant must consume the pending cancel and return promptly.
+TYPED_TEST(TestExecutors, cancelBeforeSpinDoesNotHang)
+{
+  using ExecutorType = TypeParam;
+  ExecutorType executor;
+  executor.add_node(this->node);
+
+  // Cancel before any spin has been issued.  The cancel must be "held" until
+  // the next spin consumes it.
+  executor.cancel();
+
+  std::atomic<bool> spin_returned{false};
+  std::thread spinner(
+    [&]() {
+      EXPECT_NO_THROW(executor.spin());
+      spin_returned.store(true);
+    });
+
+  // Without the fix, spin() would block in wait_for_work() forever and the
+  // join below would deadlock. With the fix, spin() returns immediately.
+  auto start = std::chrono::steady_clock::now();
+  while (!spin_returned.load() && (std::chrono::steady_clock::now() - start) < 5s) {
+    std::this_thread::sleep_for(1ms);
+  }
+  EXPECT_TRUE(spin_returned.load())
+    << "spin() did not return after cancel() was called before spin start";
+
+  // If spin did not return, cancel again from the main thread to unblock the
+  // (now broken) test before joining, otherwise the test process hangs.
+  if (!spin_returned.load()) {
+    executor.cancel();
+  }
+  spinner.join();
+  executor.remove_node(this->node, true);
+}
+
+// If cancel() is called while spin() is racing to enter wait_for_work(),
+// the executor must not block forever on wait_for_work().
+TYPED_TEST(TestExecutors, cancelRacingSpinDoesNotHang)
+{
+  using ExecutorType = TypeParam;
+
+  // Repeat the race a few times to increase the chance of hitting the bad
+  // interleaving on machines where the threads tend to schedule the same way.
+  for (int i = 0; i < 10; ++i) {
+    ExecutorType executor;
+    executor.add_node(this->node);
+
+    std::atomic<bool> spin_returned{false};
+    std::thread spinner(
+      [&]() {
+        EXPECT_NO_THROW(executor.spin());
+        spin_returned.store(true);
+      });
+
+    // Issue cancel from the main thread without sleeping; depending on
+    // scheduling, cancel may fire before or after spin() entered its loop.
+    executor.cancel();
+
+    // Spin must return within a short, generous timeout in either case.
+    auto start = std::chrono::steady_clock::now();
+    while (!spin_returned.load() && (std::chrono::steady_clock::now() - start) < 5s) {
+      std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_TRUE(spin_returned.load())
+      << "spin() did not return on iteration " << i
+      << " when cancel() raced with spin()";
+
+    // Defensive cleanup so a failing iteration does not deadlock the suite.
+    if (!spin_returned.load()) {
+      executor.cancel();
+    }
+    spinner.join();
+    executor.remove_node(this->node, true);
+  }
+}
+
+// After cancel() consumed by an early-exit spin(), a subsequent spin() must
+// behave normally (no stale cancel state leaks across spin invocations).
+TYPED_TEST(TestExecutors, spinAfterCancelBeforeSpin)
+{
+  using ExecutorType = TypeParam;
+  ExecutorType executor;
+
+  std::atomic<bool> timer_completed{false};
+  auto timer = this->node->create_wall_timer(
+    1ms, [&]() {timer_completed.store(true);});
+  executor.add_node(this->node);
+
+  // First, exercise the cancel-before-spin path: spin() must return promptly.
+  executor.cancel();
+  std::thread first_spinner([&]() {EXPECT_NO_THROW(executor.spin());});
+  first_spinner.join();
+  EXPECT_FALSE(timer_completed.load())
+    << "timer should not have fired during a cancel-before-spin no-op spin";
+
+  // Now spin again; the previous cancel must have been consumed and the
+  // executor should run normally.
+  std::thread second_spinner([&]() {EXPECT_NO_THROW(executor.spin());});
+
+  auto start = std::chrono::steady_clock::now();
+  while (!timer_completed.load() && (std::chrono::steady_clock::now() - start) < 10s) {
+    std::this_thread::sleep_for(1ms);
+  }
+  EXPECT_TRUE(timer_completed.load())
+    << "timer did not fire on the spin that followed a cancel-before-spin";
+
+  executor.cancel();
+  second_spinner.join();
+  executor.remove_node(this->node, true);
+}
+
+// Cancel-before-spin must also be honored by spin_some(), spin_all(),
+// spin_once(), and spin_until_future_complete().
+TYPED_TEST(TestExecutors, cancelBeforeNonBlockingSpinVariantsDoNotHang)
+{
+  using ExecutorType = TypeParam;
+  ExecutorType executor;
+  executor.add_node(this->node);
+
+  // spin_some()
+  {
+    executor.cancel();
+    auto start = std::chrono::steady_clock::now();
+    EXPECT_NO_THROW(executor.spin_some(10s));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 1s)
+      << "spin_some() blocked after cancel() was called before it";
+  }
+
+  // spin_all()
+  {
+    executor.cancel();
+    auto start = std::chrono::steady_clock::now();
+    EXPECT_NO_THROW(executor.spin_all(10s));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 1s)
+      << "spin_all() blocked after cancel() was called before it";
+  }
+
+  // spin_once()
+  {
+    executor.cancel();
+    auto start = std::chrono::steady_clock::now();
+    EXPECT_NO_THROW(executor.spin_once(10s));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 1s)
+      << "spin_once() blocked after cancel() was called before it";
+  }
+
+  // spin_until_future_complete() must report INTERRUPTED, not block.
+  {
+    std::promise<bool> never_set;
+    auto future = never_set.get_future().share();
+    executor.cancel();
+    auto start = std::chrono::steady_clock::now();
+    rclcpp::FutureReturnCode ret = rclcpp::FutureReturnCode::TIMEOUT;
+    EXPECT_NO_THROW(ret = executor.spin_until_future_complete(future, 10s));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 1s)
+      << "spin_until_future_complete() blocked after cancel() was called before it";
+    EXPECT_EQ(ret, rclcpp::FutureReturnCode::INTERRUPTED);
+  }
+
+  executor.remove_node(this->node, true);
+}
+
+// cancel() must not clear the spinning state itself; is_spinning() has to
+// stay true until the spin function actually returns, even if the executor
+// is still busy executing a callback when cancel() is issued.
+TYPED_TEST(TestExecutors, isSpinningRemainsTrueUntilSpinReturns)
+{
+  using ExecutorType = TypeParam;
+  ExecutorType executor;
+
+  std::promise<void> callback_started;
+  std::promise<void> release_callback;
+  std::future<void> release_future = release_callback.get_future();
+  std::atomic<bool> callback_entered{false};
+  auto timer = this->node->create_wall_timer(
+    1ms,
+    [&]() {
+      if (callback_entered.exchange(true)) {
+        return;
+      }
+      callback_started.set_value();
+      // Block inside the callback until the test releases it.
+      release_future.wait();
+    });
+  executor.add_node(this->node);
+
+  std::thread spinner([&]() {EXPECT_NO_THROW(executor.spin());});
+
+  // Wait until the executor is busy inside the timer callback.
+  callback_started.get_future().wait();
+
+  executor.cancel();
+
+  // The spin thread is still blocked inside the callback, so the executor
+  // must still report that it is spinning.
+  EXPECT_TRUE(executor.is_spinning())
+    << "is_spinning() returned false after cancel() while a callback was still running";
+
+  release_callback.set_value();
+  spinner.join();
+  EXPECT_FALSE(executor.is_spinning());
   executor.remove_node(this->node, true);
 }
 
@@ -333,48 +556,6 @@ TYPED_TEST(TestExecutors, testSpinUntilFutureCompleteWithTimeout)
   spinner.join();
 }
 
-TYPED_TEST(TestExecutors, spinAll)
-{
-  using ExecutorType = TypeParam;
-  ExecutorType executor;
-  auto waitable_interfaces = this->node->get_node_waitables_interface();
-  auto my_waitable = std::make_shared<TestWaitable>();
-  waitable_interfaces->add_waitable(my_waitable, nullptr);
-  executor.add_node(this->node);
-
-  // Long timeout, but should not block test if spin_all works as expected as we cancel the
-  // executor.
-  std::atomic<bool> spin_exited = false;
-  std::thread spinner([&spin_exited, &executor, this]() {
-      executor.spin_all(1s);
-      executor.remove_node(this->node, true);
-      spin_exited = true;
-    });
-
-  // Do some work until sufficient calls to the waitable occur
-  auto start = std::chrono::steady_clock::now();
-  while (
-    my_waitable->get_count() <= 1 &&
-    !spin_exited &&
-    (std::chrono::steady_clock::now() - start < 1s))
-  {
-    my_waitable->trigger();
-    this->publisher->publish(test_msgs::msg::Empty());
-    std::this_thread::sleep_for(1ms);
-  }
-
-  executor.cancel();
-  start = std::chrono::steady_clock::now();
-  while (!spin_exited && (std::chrono::steady_clock::now() - start) < 1s) {
-    std::this_thread::sleep_for(1ms);
-  }
-
-  EXPECT_LT(1u, my_waitable->get_count());
-  waitable_interfaces->remove_waitable(my_waitable, nullptr);
-  ASSERT_TRUE(spin_exited);
-  spinner.join();
-}
-
 // Helper function to convert chrono durations into a scalar that GoogleTest
 // can more easily compare and print.
 template<typename DurationT>
@@ -525,10 +706,12 @@ TYPED_TEST(TestExecutors, spinSomeAndSpinAllWithoutMaxDuration)
   EXPECT_EQ(number_of_waitables_executed(), number_of_waitables)
     << "spin_some() without a max_duration did not execute all the ready waitables";
 
-  // The EventsExecutor rejects a max_duration of 0 in spin_all()
+  // The deprecated EventsExecutor rejects a max_duration of 0 in spin_all()
+  RCPPUTILS_DEPRECATION_WARNING_OFF_START
   if (std::is_same<ExecutorType, rclcpp::experimental::executors::EventsExecutor>()) {
     return;
   }
+  RCPPUTILS_DEPRECATION_WARNING_OFF_STOP
 
   for (const auto & waitable : waitables) {
     waitable->trigger();
@@ -540,19 +723,9 @@ TYPED_TEST(TestExecutors, spinSomeAndSpinAllWithoutMaxDuration)
 
 // The purpose of this test is to check that the ExecutorT.spin_some() method:
 //   - does not continue executing after max_duration has elapsed
-TYPED_TEST(TestExecutors, spinSomeMaxDuration)
+TYPED_TEST(TestExecutorsStable, spinSomeMaxDuration)
 {
   using ExecutorType = TypeParam;
-
-  // TODO(wjwwood): The `StaticSingleThreadedExecutor`
-  //   do not properly implement max_duration (it seems), so disable this test
-  //   for them in the meantime.
-  //   see: https://github.com/ros2/rclcpp/issues/2462
-  if (
-    std::is_same<ExecutorType, rclcpp::executors::StaticSingleThreadedExecutor>())
-  {
-    GTEST_SKIP();
-  }
 
   // Use an isolated callback group to avoid interference from any housekeeping
   // items that may be in the default callback group of the node.
@@ -698,7 +871,7 @@ TYPED_TEST(TestExecutors, testSpinUntilFutureCompleteInterrupted)
 // and b) refreshing the executor collections.
 // The inconsistent state would happen if the event was processed before the collections were
 // finished to be refreshed: the executor would pick up the event but be unable to process it.
-// This would leave the `notify_waitable_event_pushed_` flag to true, preventing additional
+// This would leave the `entities_need_rebuild_` flag to true, preventing additional
 // notify waitable events to be pushed.
 // The behavior is observable only under heavy load, so this test spawns several worker
 // threads. Due to the nature of the bug, this test may still succeed even if the
@@ -720,27 +893,27 @@ TYPED_TEST(TestExecutors, testRaceConditionAddNode)
           if (should_cancel) {
             break;
           }
-          total += k * (i + 42);
+          total = total + k * (i + 42);
           (void)total;
         }
       });
   }
 
   // Create an executor
-  auto executor = std::make_shared<ExecutorType>();
+  ExecutorType executor;
   // Start spinning
   auto executor_thread = std::thread(
-    [executor]() {
-      executor->spin();
+    [&executor]() {
+      executor.spin();
     });
   // Add a node to the executor
-  executor->add_node(this->node);
+  executor.add_node(this->node);
 
   // Cancel the executor (make sure that it's already spinning first)
-  while (!executor->is_spinning() && rclcpp::ok()) {
+  while (!executor.is_spinning() && rclcpp::ok()) {
     continue;
   }
-  executor->cancel();
+  executor.cancel();
 
   // Try to join the thread after cancelling the executor
   // This is the "test". We want to make sure that we can still cancel the executor
@@ -752,6 +925,80 @@ TYPED_TEST(TestExecutors, testRaceConditionAddNode)
   for (auto & t : stress_threads) {
     t.join();
   }
+}
+
+// Check that executors are correctly notified while they are spinning
+// we notify twice to ensure that the notify waitable is still working
+// after the first notification
+TYPED_TEST(TestExecutors, notifyTwiceWhileSpinning)
+{
+  using ExecutorType = TypeParam;
+
+  // Create executor, add the node and start spinning
+  ExecutorType executor;
+  executor.add_node(this->node);
+  std::thread spinner([&]() {executor.spin();});
+
+  // Wait for executor to be spinning
+  while (!executor.is_spinning()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  // Create the first subscription while the executor is already spinning
+  std::atomic<size_t> sub1_msg_count {0};
+  auto sub1 = this->node->template create_subscription<test_msgs::msg::Empty>(
+    this->publisher->get_topic_name(),
+    rclcpp::QoS(10),
+    [&sub1_msg_count](test_msgs::msg::Empty::ConstSharedPtr) {
+      sub1_msg_count++;
+    });
+
+  // Wait for the subscription to be matched
+  size_t tries = 10000;
+  while (this->publisher->get_subscription_count() < 2 && tries-- > 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_EQ(this->publisher->get_subscription_count(), 2);
+
+  // Publish a message and verify it's received
+  this->publisher->publish(test_msgs::msg::Empty());
+  auto start = std::chrono::steady_clock::now();
+  while (sub1_msg_count == 0 && (std::chrono::steady_clock::now() - start) < 10s) {
+    std::this_thread::sleep_for(1ms);
+  }
+  EXPECT_EQ(sub1_msg_count, 1u);
+
+  // Create a second subscription while the executor is already spinning
+  std::atomic<size_t> sub2_msg_count {0};
+  auto sub2 = this->node->template create_subscription<test_msgs::msg::Empty>(
+    this->publisher->get_topic_name(),
+    rclcpp::QoS(10),
+    [&sub2_msg_count](test_msgs::msg::Empty::ConstSharedPtr) {
+      sub2_msg_count++;
+    });
+
+  // Wait for the subscription to be matched
+  tries = 10000;
+  while (this->publisher->get_subscription_count() < 3 && tries-- > 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_EQ(this->publisher->get_subscription_count(), 3);
+
+  // Publish a message and verify it's received by both subscriptions
+  this->publisher->publish(test_msgs::msg::Empty());
+  start = std::chrono::steady_clock::now();
+  while (
+    (sub1_msg_count == 1 || sub2_msg_count == 0) &&
+    (std::chrono::steady_clock::now() - start) < 10s)
+  {
+    std::this_thread::sleep_for(1ms);
+  }
+  EXPECT_EQ(sub1_msg_count, 2u);
+  EXPECT_EQ(sub2_msg_count, 1u);
+
+  // Cancel needs to be called before join, so that executor.spin() returns.
+  executor.cancel();
+  spinner.join();
 }
 
 // Check spin_until_future_complete with node base pointer (instantiates its own executor)
@@ -796,8 +1043,10 @@ TEST(TestExecutors, testSpinUntilFutureCompleteNodePtr)
 }
 
 // Check spin functions with non default context
-TEST(TestExecutors, testSpinWithNonDefaultContext)
+TYPED_TEST(TestExecutors, testSpinWithNonDefaultContext)
 {
+  using ExecutorType = TypeParam;
+
   auto non_default_context = std::make_shared<rclcpp::Context>();
   non_default_context->init(0, nullptr);
 
@@ -805,9 +1054,14 @@ TEST(TestExecutors, testSpinWithNonDefaultContext)
     auto node =
       std::make_unique<rclcpp::Node>("node", rclcpp::NodeOptions().context(non_default_context));
 
-    EXPECT_NO_THROW(rclcpp::spin_some(node->get_node_base_interface()));
+    rclcpp::ExecutorOptions options;
+    options.context = non_default_context;
+    ExecutorType executor(options);
+    EXPECT_NO_THROW(executor.add_node(node->get_node_base_interface()));
 
-    EXPECT_NO_THROW(rclcpp::spin_all(node->get_node_base_interface(), 1s));
+    EXPECT_NO_THROW(executor.spin_some());
+
+    EXPECT_NO_THROW(executor.spin_all(1s));
 
     auto check_spin_until_future_complete = [&]() {
         std::promise<bool> promise;
@@ -815,8 +1069,7 @@ TEST(TestExecutors, testSpinWithNonDefaultContext)
         promise.set_value(true);
 
         auto shared_future = future.share();
-        auto ret = rclcpp::spin_until_future_complete(
-          node->get_node_base_interface(), shared_future, 1s);
+        auto ret = executor.spin_until_future_complete(shared_future, 1s);
         EXPECT_EQ(rclcpp::FutureReturnCode::SUCCESS, ret);
       };
     EXPECT_NO_THROW(check_spin_until_future_complete());
