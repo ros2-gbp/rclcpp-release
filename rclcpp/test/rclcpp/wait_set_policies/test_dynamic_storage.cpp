@@ -14,12 +14,25 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <functional>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
-#include "rclcpp/rclcpp.hpp"
-#include "rclcpp/wait_set.hpp"
 #include "../../utils/rclcpp_gtest_macros.hpp"
+#include "rclcpp/client.hpp"
+#include "rclcpp/guard_condition.hpp"
+#include "rclcpp/intra_process_setting.hpp"
+#include "rclcpp/node.hpp"
+#include "rclcpp/service.hpp"
+#include "rclcpp/subscription_options.hpp"
+#include "rclcpp/subscription_wait_set_mask.hpp"
+#include "rclcpp/timer.hpp"
+#include "rclcpp/utilities.hpp"
+#include "rclcpp/wait_result_kind.hpp"
+#include "rclcpp/wait_set.hpp"
+#include "rclcpp/waitable.hpp"
 
 #include "test_msgs/msg/empty.hpp"
 #include "test_msgs/srv/empty.hpp"
@@ -169,6 +182,28 @@ TEST_F(TestDynamicStorage, add_remove_dynamically) {
   wait_set.remove_waitable(waitable);
   wait_set.prune_deleted_entities();
   EXPECT_EQ(rclcpp::WaitResultKind::Empty, wait_set.wait().kind());
+}
+
+// Different entities may share ownership, if the aliasing constructor of shared_ptr is used.
+TEST_F(TestDynamicStorage, add_remove_entities_with_shared_ownership) {
+  struct Owner
+  {
+    rclcpp::GuardCondition first;
+    rclcpp::GuardCondition second;
+  };
+  auto owner = std::make_shared<Owner>();
+  std::shared_ptr<rclcpp::GuardCondition> first(owner, &owner->first);
+  std::shared_ptr<rclcpp::GuardCondition> second(owner, &owner->second);
+
+  rclcpp::WaitSet wait_set;
+  wait_set.add_guard_condition(first);
+  EXPECT_NO_THROW(wait_set.add_guard_condition(second));
+
+  // Must remove the second one, not the first one that has the same owner
+  wait_set.remove_guard_condition(second);
+  first->trigger();
+  EXPECT_EQ(rclcpp::WaitResultKind::Ready, wait_set.wait(std::chrono::seconds(1)).kind());
+  EXPECT_NO_THROW(wait_set.remove_guard_condition(first));
 }
 
 TEST_F(TestDynamicStorage, add_remove_nullptr) {

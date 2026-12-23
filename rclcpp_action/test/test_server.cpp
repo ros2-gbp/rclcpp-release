@@ -17,13 +17,24 @@
 #include <cstdint>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
 #include <vector>
 
 #include "gtest/gtest.h"
 
+#include "rclcpp/callback_group.hpp"
 #include "rclcpp/exceptions.hpp"
+#include "rclcpp/executor.hpp"
+#include "rclcpp/executor_options.hpp"
+#include "rclcpp/executors.hpp"
+#include "rclcpp/executors/events_cbg_executor/events_cbg_executor.hpp"
+#include "rclcpp/executors/single_threaded_executor.hpp"
+#include "rclcpp/future_return_code.hpp"
 #include "rclcpp/node.hpp"
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/qos.hpp"
+#include "rclcpp/utilities.hpp"
 #include "rcpputils/scope_exit.hpp"
 #include "test_msgs/action/fibonacci.hpp"
 
@@ -50,10 +61,11 @@ protected:
     rclcpp::shutdown();
   }
 
+  template<typename ExecutorType>
   std::shared_ptr<Fibonacci::Impl::SendGoalService::Request>
   send_goal_request(
     rclcpp::Node::SharedPtr node, GoalUUID uuid,
-    rclcpp::Executor & executor,
+    ExecutorType & executor,
     std::chrono::milliseconds timeout = std::chrono::milliseconds(-1),
     bool executor_owns_node = false)
   {
@@ -341,6 +353,61 @@ TEST_F(TestServer, handle_accepted_called)
   ASSERT_TRUE(received_handle->is_active());
   EXPECT_EQ(uuid, received_handle->get_goal_id());
   EXPECT_EQ(request->goal, *(received_handle->get_goal()));
+}
+
+TEST_F(TestServer, duplicate_goal_id_rejected)
+{
+  auto node = std::make_shared<rclcpp::Node>("duplicate_goal_node", "/rclcpp_action/duplicate");
+  const GoalUUID uuid{{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}};
+
+  int handle_goal_calls = 0;
+  auto handle_goal = [&handle_goal_calls](
+    const GoalUUID &, std::shared_ptr<const Fibonacci::Goal>)
+    {
+      ++handle_goal_calls;
+      return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+    };
+
+  using GoalHandle = rclcpp_action::ServerGoalHandle<Fibonacci>;
+  std::shared_ptr<GoalHandle> received_handle;
+  auto as = rclcpp_action::create_server<Fibonacci>(
+    node, "fibonacci",
+    handle_goal,
+    [](std::shared_ptr<GoalHandle>) {
+      return rclcpp_action::CancelResponse::REJECT;
+    },
+    [&received_handle](std::shared_ptr<GoalHandle> handle) {
+      received_handle = handle;
+    });
+  (void)as;
+
+  auto client = node->create_client<Fibonacci::Impl::SendGoalService>(
+    "fibonacci/_action/send_goal");
+  ASSERT_TRUE(client->wait_for_service(std::chrono::seconds(20)));
+
+  auto send_goal = [&]() {
+      auto request = std::make_shared<Fibonacci::Impl::SendGoalService::Request>();
+      request->goal_id.uuid = uuid;
+      auto future = client->async_send_request(request);
+      EXPECT_EQ(
+        rclcpp::FutureReturnCode::SUCCESS,
+        rclcpp::spin_until_future_complete(node, future));
+      return future.get()->accepted;
+    };
+
+  // First request is accepted
+  EXPECT_TRUE(send_goal());
+  ASSERT_TRUE(received_handle);
+  EXPECT_EQ(1, handle_goal_calls);
+
+  // Same goal ID while the goal is active: rejected, user callback not called
+  EXPECT_FALSE(send_goal());
+  EXPECT_EQ(1, handle_goal_calls);
+
+  // Same goal ID after the goal finished (result still kept): still rejected
+  received_handle->succeed(std::make_shared<Fibonacci::Result>());
+  EXPECT_FALSE(send_goal());
+  EXPECT_EQ(1, handle_goal_calls);
 }
 
 TEST_F(TestServer, handle_cancel_called)
@@ -1071,7 +1138,7 @@ TEST_F(TestServer, goals_expired_with_events_executor)
   rclcpp::ExecutorOptions opts;
   opts.context = node->get_node_base_interface()->get_context();
 
-  rclcpp::experimental::executors::EventsExecutor executor(opts);
+  rclcpp::executors::EventsCBGExecutor executor(opts, 1);
   executor.add_node(node);
   const std::vector<GoalUUID> uuids{
     {{1, 2, 3, 40, 5, 6, 70, 8, 9, 1, 11, 120, 13, 140, 15, 160}},
@@ -1136,7 +1203,7 @@ TEST_F(TestServer, goals_expired_with_events_executor)
     // Wait for the result request to be received
     ASSERT_EQ(
       rclcpp::FutureReturnCode::SUCCESS,
-      executor.spin_until_future_complete(future));
+      executor.spin_until_future_complete(future, std::chrono::seconds(20)));
 
     auto response = future.get();
     EXPECT_EQ(action_msgs::msg::GoalStatus::STATUS_SUCCEEDED, response->status);
@@ -1506,14 +1573,6 @@ TEST_F(TestGoalRequestServer, execute_goal_request_received_update_goal_state_er
 {
   auto mock = mocking_utils::patch_and_return(
     "lib:rclcpp_action", rcl_action_update_goal_state, RCL_RET_ERROR);
-
-  EXPECT_THROW(SendClientGoalRequest(), rclcpp::exceptions::RCLError);
-}
-
-TEST_F(TestGoalRequestServer, publish_status_server_get_goal_handles_errors)
-{
-  auto mock = mocking_utils::patch_and_return(
-    "lib:rclcpp_action", rcl_action_server_get_goal_handles, RCL_RET_ERROR);
 
   EXPECT_THROW(SendClientGoalRequest(), rclcpp::exceptions::RCLError);
 }

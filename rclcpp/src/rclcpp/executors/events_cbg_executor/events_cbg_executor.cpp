@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "rcpputils/scope_exit.hpp"
+#include "rclcpp/detail/weak_ptr_refers_to.hpp"
 #include "rclcpp/exceptions/exceptions.hpp"
 #include "rclcpp/logging.hpp"
 #include "rclcpp/node.hpp"
@@ -73,6 +74,11 @@ struct GlobalWeakExecutableCache
 
   void clear()
   {
+    // The callbacks point into guard_conditions. They must be removed first, as
+    // the guard conditions may still be triggered by other threads afterwards.
+    for (auto & entry : guard_conditions) {
+      entry.guard_condition->set_on_trigger_callback(nullptr);
+    }
     guard_conditions.clear();
   }
 };
@@ -107,6 +113,8 @@ EventsCBGExecutor::EventsCBGExecutor(
     number_of_threads :
     std::max(std::thread::hardware_concurrency(), 2U);
 
+  scheduler->create_workers(number_of_threads_);
+
   shutdown_callback_handle_ = context_->add_on_shutdown_callback(
     [weak_gc = std::weak_ptr<rclcpp::GuardCondition> {shutdown_guard_condition_}]() {
       auto strong_gc = weak_gc.lock();
@@ -139,7 +147,7 @@ void EventsCBGExecutor::shutdown()
   bool was_spinning = spinning;
 
   // signal all processing threads to shut down
-  spinning = false;
+  cancel_requested_ = true;
 
   if(was_spinning) {
     scheduler->release_all_worker_threads();
@@ -259,6 +267,10 @@ void EventsCBGExecutor::trigger_callback_group_sync()
 
 void EventsCBGExecutor::sync_callback_groups()
 {
+  if (!needs_callback_group_resync.load(std::memory_order_acquire)) {
+    return;
+  }
+
   if (!needs_callback_group_resync.exchange(false) ) {
     return;
   }
@@ -360,19 +372,19 @@ void EventsCBGExecutor::sync_callback_groups()
 void
 EventsCBGExecutor::run(size_t this_thread_number, bool block_initially)
 {
-  (void) this_thread_number;
+  cbg_executor::Worker & worker = scheduler->get_worker(this_thread_number);
 
-  while (rclcpp::ok(this->context_) && spinning.load() ) {
+  while (rclcpp::ok(this->context_) && !cancel_requested_.load() ) {
     if(block_initially) {
       block_initially = false;
-      scheduler->block_worker_thread();
+      scheduler->block_worker_thread(&worker, cancel_requested_);
     }
 
     sync_callback_groups();
 
     auto ready_entity = scheduler->get_next_ready_entity();
     if(!ready_entity.entity) {
-      scheduler->block_worker_thread();
+      scheduler->block_worker_thread(&worker, cancel_requested_);
       continue;
     }
 
@@ -382,6 +394,7 @@ EventsCBGExecutor::run(size_t this_thread_number, bool block_initially)
 
     ready_entity.entity->execute_function();
 
+    scheduler->suppress_thread_wakeup();
     scheduler->mark_entity_as_executed(*ready_entity.entity);
   }
 }
@@ -391,15 +404,19 @@ EventsCBGExecutor::run(
   size_t this_thread_number,
   const std::function<void(const std::exception & e)> & exception_handler)
 {
-  (void) this_thread_number;
+  cbg_executor::Worker & worker = scheduler->get_worker(this_thread_number);
 
-  while (rclcpp::ok(this->context_) && spinning.load() ) {
+  while (rclcpp::ok(this->context_) && !cancel_requested_.load() ) {
     sync_callback_groups();
 
     auto ready_entity = scheduler->get_next_ready_entity();
     if(!ready_entity.entity) {
-      scheduler->block_worker_thread();
+      scheduler->block_worker_thread(&worker, cancel_requested_);
       continue;
+    }
+
+    if(ready_entity.moreEntitiesReady) {
+      scheduler->unblock_one_worker_thread();
     }
 
     try {
@@ -408,6 +425,7 @@ EventsCBGExecutor::run(
       exception_handler(e);
     }
 
+    scheduler->suppress_thread_wakeup();
     scheduler->mark_entity_as_executed(*ready_entity.entity);
   }
 }
@@ -415,7 +433,7 @@ EventsCBGExecutor::run(
 
 void EventsCBGExecutor::spin_once_internal(std::chrono::nanoseconds timeout)
 {
-  if (!rclcpp::ok(this->context_) || !spinning.load() ) {
+  if (!rclcpp::ok(this->context_) || cancel_requested_.load() ) {
     return;
   }
 
@@ -430,7 +448,10 @@ void EventsCBGExecutor::spin_once_internal(std::chrono::nanoseconds timeout)
       timeout = std::chrono::hours(10000);
     }
 
-    scheduler->block_worker_thread_for(timeout);
+    // nobody else uses the worker, as only one spin function can be active
+    cbg_executor::Worker & worker = scheduler->get_worker(0);
+
+    scheduler->block_worker_thread_for(&worker, timeout, cancel_requested_);
 
     ready_entity = scheduler->get_next_ready_entity();
 
@@ -450,7 +471,12 @@ EventsCBGExecutor::spin_once(std::chrono::nanoseconds timeout)
   if (spinning.exchange(true) ) {
     throw std::runtime_error("spin_once() called while already spinning");
   }
-  RCPPUTILS_SCOPE_EXIT(this->spinning.store(false); );
+  RCPPUTILS_SCOPE_EXIT(
+    this->spinning.store(false);
+    this->cancel_requested_.store(false););
+  if (cancel_requested_.load()) {
+    return;
+  }
 
   spin_once_internal(timeout);
 }
@@ -478,7 +504,12 @@ bool EventsCBGExecutor::collect_and_execute_ready_events(
   if (spinning.exchange(true) ) {
     throw std::runtime_error("collect_and_execute_ready_events() called while already spinning");
   }
-  RCPPUTILS_SCOPE_EXIT(this->spinning.store(false); );
+  RCPPUTILS_SCOPE_EXIT(
+    this->spinning.store(false);
+    this->cancel_requested_.store(false););
+  if (cancel_requested_.load()) {
+    return false;
+  }
 
   const auto start = std::chrono::steady_clock::now();
   // a max_duration of 0 means that there is no time limit
@@ -488,7 +519,7 @@ bool EventsCBGExecutor::collect_and_execute_ready_events(
 
   bool had_work = false;
 
-  while (rclcpp::ok(this->context_) && spinning && cur_time <= end_time) {
+  while (rclcpp::ok(this->context_) && !cancel_requested_.load() && cur_time <= end_time) {
     sync_callback_groups();
 
     if (!execute_previous_ready_executables_until(end_time) ) {
@@ -519,7 +550,12 @@ EventsCBGExecutor::spin()
   if (spinning.exchange(true)) {
     throw std::runtime_error("spin() called while already spinning");
   }
-  RCPPUTILS_SCOPE_EXIT(this->spinning.store(false); );
+  RCPPUTILS_SCOPE_EXIT(
+    this->spinning.store(false);
+    this->cancel_requested_.store(false););
+  if (cancel_requested_.load()) {
+    return;
+  }
   std::vector<std::thread> threads;
   size_t thread_id = 0;
   for ( ; thread_id < number_of_threads_ - 1; ++thread_id) {
@@ -541,7 +577,12 @@ void EventsCBGExecutor::spin(
   if (spinning.exchange(true) ) {
     throw std::runtime_error("spin() called while already spinning");
   }
-  RCPPUTILS_SCOPE_EXIT(this->spinning.store(false); );
+  RCPPUTILS_SCOPE_EXIT(
+    this->spinning.store(false);
+    this->cancel_requested_.store(false););
+  if (cancel_requested_.load()) {
+    return;
+  }
   std::vector<std::thread> threads;
   size_t thread_id = 0;
   for ( ; thread_id < number_of_threads_ - 1; ++thread_id) {
@@ -590,11 +631,13 @@ EventsCBGExecutor::add_callback_group(
 void
 EventsCBGExecutor::cancel()
 {
-  bool was_spinning = spinning;
+  // Only request the cancellation; the spinning flag is owned by the spin
+  // functions and is cleared when they actually return.  This keeps
+  // is_spinning() true until the executor has really stopped, and a cancel
+  // issued before a spin is "held" until the next spin consumes it.
+  cancel_requested_.store(true);
 
-  spinning.store(false);
-
-  if(was_spinning) {
+  if(spinning) {
     scheduler->release_all_worker_threads();
   }
 
@@ -702,12 +745,11 @@ EventsCBGExecutor::remove_callback_group(
       std::remove_if(
         added_callback_groups.begin(), added_callback_groups.end(),
         [&group_ptr, &found](const auto & weak_ptr) {
-          auto shr_ptr = weak_ptr.lock();
-          if (!shr_ptr) {
+          if (weak_ptr.expired()) {
             return true;
           }
 
-          if (group_ptr == shr_ptr) {
+          if (rclcpp::detail::weak_ptr_refers_to(weak_ptr, group_ptr)) {
             found = true;
             return true;
           }
@@ -784,8 +826,7 @@ EventsCBGExecutor::remove_node(
     added_nodes.erase(
       std::remove_if(
         added_nodes.begin(), added_nodes.end(), [&node_ptr](const auto & weak_ptr) {
-          const auto shr_ptr = weak_ptr.lock();
-          return shr_ptr && shr_ptr == node_ptr;
+          return rclcpp::detail::weak_ptr_refers_to(weak_ptr, node_ptr);
         }), added_nodes.end());
   }
 

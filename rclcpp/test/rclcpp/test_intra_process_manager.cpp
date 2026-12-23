@@ -30,6 +30,7 @@
 #include "rclcpp/qos.hpp"
 #include "rmw/types.h"
 #include "rmw/qos_profiles.h"
+#include "rosidl_runtime_c/message_type_support_struct.h"
 
 // NOLINTNEXTLINE(build/include_order)
 #include <rcl_interfaces/msg/log.hpp>
@@ -170,7 +171,10 @@ public:
     gid_.implementation_identifier = "mock_rmw";
     auto ptr_value = reinterpret_cast<std::uintptr_t>(this);
     for (size_t i = 0; i < RMW_GID_STORAGE_SIZE; ++i) {
-      gid_.data[i] = static_cast<uint8_t>((ptr_value >> (i * 8)) & 0xFF);
+      // The GID is wider than a pointer, so zero the bytes past the end of it. Shifting a
+      // std::uintptr_t by its width or more is undefined behavior.
+      gid_.data[i] = (i < sizeof(ptr_value)) ?
+        static_cast<uint8_t>((ptr_value >> (i * 8)) & 0xFF) : 0;
     }
   }
 
@@ -202,6 +206,12 @@ public:
     return qos_profile.durability() == rclcpp::DurabilityPolicy::TransientLocal;
   }
 
+  const rosidl_message_type_support_t &
+  get_message_type_support_handle() const
+  {
+    return type_support_;
+  }
+
   const rmw_gid_t &
   get_gid() const
   {
@@ -227,6 +237,7 @@ private:
   std::string topic_name;
   rclcpp::QoS qos_profile;
   rmw_gid_t gid_;
+  rosidl_message_type_support_t type_support_{};
 };
 
 struct PublisherBaseForMatchingTest
@@ -591,16 +602,54 @@ TEST(TestIntraProcessManager, releases_matched_publisher_outside_the_lock) {
   publisher_id = ipm.add_publisher(publisher);
   const auto gid = publisher->get_gid();
 
-  // Drop the external owner immediately after matching acquires its reference.
+  // If matching acquires a reference, drop the external owner immediately afterwards, so
+  // that matching has to destroy the publisher.
   PublisherWeakPtr::after_lock = [&] {publisher.reset();};
   EXPECT_TRUE(ipm.matches_any_publishers(&gid));
   PublisherWeakPtr::after_lock = nullptr;
-  EXPECT_EQ(nullptr, publisher);
+  // Matching must not acquire a reference, therefore the external owner was not dropped.
+  EXPECT_NE(nullptr, publisher);
   publisher.reset();
   removal.get();
 
   EXPECT_TRUE(removed_before_destruction_finished);
   EXPECT_FALSE(ipm.matches_any_publishers(&gid));
+}
+
+TEST(TestIntraProcessManager, add_subscription_releases_publisher_outside_the_lock) {
+  using IntraProcessManagerT = rclcpp::experimental::IntraProcessManager;
+  using MessageT = rcl_interfaces::msg::Log;
+  using PublisherT = rclcpp::mock::Publisher<MessageT>;
+  using SubscriptionIntraProcessT = rclcpp::experimental::mock::SubscriptionIntraProcess<MessageT>;
+  using PublisherWeakPtr = rclcpp::mock::PublisherBaseForMatchingTest::WeakPtr;
+
+  IntraProcessManagerT ipm;
+  uint64_t publisher_id = 0;
+  std::future<void> removal;
+  bool removed_before_destruction_finished = false;
+
+  auto publisher = std::shared_ptr<PublisherT>(
+    new PublisherT("topic", rclcpp::QoS(10)),
+    [&](PublisherT * released_publisher) {
+      // Request the write lock from another thread to keep the regression bounded.
+      removal = std::async(std::launch::async, [&] {ipm.remove_publisher(publisher_id);});
+      const auto status = removal.wait_for(std::chrono::seconds(5));
+      removed_before_destruction_finished = status == std::future_status::ready;
+      delete released_publisher;
+    });
+  publisher_id = ipm.add_publisher(publisher);
+
+  // Drop the external owner right after matching acquires its reference, so that
+  // add_subscription() becomes the last owner of the publisher.
+  PublisherWeakPtr::after_lock = [&] {publisher.reset();};
+  auto subscription = std::make_shared<SubscriptionIntraProcessT>("topic", rclcpp::QoS(10));
+  ipm.template add_subscription<MessageT>(subscription);
+  PublisherWeakPtr::after_lock = nullptr;
+  EXPECT_EQ(nullptr, publisher);
+  removal.get();
+
+  EXPECT_TRUE(removed_before_destruction_finished);
+  EXPECT_EQ(0u, ipm.get_subscription_count(publisher_id));
 }
 
 /*

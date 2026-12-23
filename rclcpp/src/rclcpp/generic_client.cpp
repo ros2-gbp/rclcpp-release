@@ -80,9 +80,11 @@ GenericClient::create_response()
   response_members_->init_function(response, rosidl_runtime_cpp::MessageInitialization::ZERO);
   return std::shared_ptr<void>(
     response,
-    [this](void * p)
+    // Don't capture this: the object can outlive the client. ts_lib keeps the
+    // type support library loaded until fini_function runs.
+    [members = response_members_, ts_lib = ts_lib_](void * p)
     {
-      response_members_->fini_function(p);
+      members->fini_function(p);
       delete[] reinterpret_cast<uint8_t *>(p);
     });
 }
@@ -90,8 +92,6 @@ GenericClient::create_response()
 std::shared_ptr<rmw_request_id_t>
 GenericClient::create_request_header()
 {
-  // TODO(wjwwood): This should probably use rmw_request_id's allocator.
-  //                (since it is a C type)
   return std::shared_ptr<rmw_request_id_t>(new rmw_request_id_t);
 }
 

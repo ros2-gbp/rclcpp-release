@@ -14,20 +14,31 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "rcl/graph.h"
 #include "rcl/node_options.h"
 #include "rcl/remap.h"
+#include "rclcpp/event.hpp"
+#include "rclcpp/exceptions.hpp"
+#include "rclcpp/graph_listener.hpp"
 #include "rclcpp/node.hpp"
 #include "rclcpp/node_interfaces/node_base.hpp"
 #include "rclcpp/node_interfaces/node_graph.hpp"
-#include "rclcpp/rclcpp.hpp"
+#include "rclcpp/node_interfaces/node_graph_interface.hpp"
+#include "rclcpp/qos.hpp"
+#include "rclcpp/utilities.hpp"
 #include "rcutils/strdup.h"
+#include "rmw/names_and_types.h"
+#include "rmw/topic_endpoint_info_array.h"
 #include "test_msgs/msg/empty.h"
 #include "test_msgs/msg/empty.hpp"
 #include "test_msgs/srv/empty.hpp"
@@ -37,6 +48,43 @@
 
 namespace
 {
+
+// Replacement for rcl_names_and_types_fini() that reports a failure. The array is released first,
+// as the code under test has no way to do it once the call failed, and the test would leak it.
+rcl_ret_t fini_names_and_types_then_fail(rcl_names_and_types_t * names_and_types)
+{
+  // not rcl_names_and_types_fini(), that is the function being patched
+  rmw_names_and_types_fini(names_and_types);
+  return RCL_RET_ERROR;
+}
+
+// Same for rcutils_string_array_fini(), which has no other symbol to call: release the strings by
+// hand.
+rcutils_ret_t fini_string_array_then_fail(rcutils_string_array_t * string_array)
+{
+  if (string_array->data) {
+    for (size_t i = 0; i < string_array->size; ++i) {
+      string_array->allocator.deallocate(string_array->data[i], string_array->allocator.state);
+    }
+    string_array->allocator.deallocate(string_array->data, string_array->allocator.state);
+  }
+  *string_array = rcutils_get_zero_initialized_string_array();
+  return RCUTILS_RET_ERROR;
+}
+
+rcl_ret_t fini_endpoint_info_array_then_fail(
+  rmw_topic_endpoint_info_array_t * info_array, rcutils_allocator_t * allocator)
+{
+  // rcl_topic_endpoint_info_array_fini() is the rmw function under another name, release by hand
+  if (info_array->info_array) {
+    for (size_t i = 0; i < info_array->size; ++i) {
+      rmw_topic_endpoint_info_fini(&info_array->info_array[i], allocator);
+    }
+    allocator->deallocate(info_array->info_array, allocator->state);
+  }
+  *info_array = rmw_get_zero_initialized_topic_endpoint_info_array();
+  return RCL_RET_ERROR;
+}
 
 constexpr char node_name[] = "node";
 constexpr char node_namespace[] = "ns";
@@ -144,6 +192,78 @@ TEST_F(TestNodeGraph, construct_from_node)
   EXPECT_LE(1u, node_graph()->count_graph_users());
 }
 
+TEST_F(TestNodeGraph, get_graph_event_after_shutdown)
+{
+  // Use a separate context, so the one shared by the other tests is not shut down.
+  auto context = std::make_shared<rclcpp::Context>();
+  context->init(0, nullptr);
+  auto node = std::make_shared<rclcpp::Node>(
+    "graph_event_after_shutdown", rclcpp::NodeOptions().context(context));
+  context->shutdown("test");
+
+  // The graph listener is shut down with the context, so the node cannot be added to it.
+  EXPECT_THROW(
+    node->get_node_graph_interface()->get_graph_event(),
+    rclcpp::graph_listener::GraphListenerShutdownError);
+  // The node is still not added, so the next call tries again and fails the same way.
+  EXPECT_THROW(
+    node->get_node_graph_interface()->get_graph_event(),
+    rclcpp::graph_listener::GraphListenerShutdownError);
+
+  // The node was never added to the graph listener, so destroying it must not fail.
+  EXPECT_NO_THROW(node.reset());
+}
+
+TEST_F(TestNodeGraph, concurrent_first_get_graph_event)
+{
+  // Use a separate context, so the graph listener only sees the nodes of this test.
+  auto context = std::make_shared<rclcpp::Context>();
+  context->init(0, nullptr);
+  auto graph_listener = context->get_graph_listener();
+
+  constexpr size_t kNumThreads = 8;
+  constexpr size_t kNumRounds = 20;
+  for (size_t round = 0; round < kNumRounds; ++round) {
+    auto node = std::make_shared<rclcpp::Node>(
+      "concurrent_first_get_graph_event", rclcpp::NodeOptions().context(context));
+    auto node_graph = node->get_node_graph_interface();
+
+    // All threads make the first get_graph_event() call at the same time: one of them adds
+    // the node to the graph listener, the others get NodeAlreadyAddedError internally.
+    std::atomic<bool> go{false};
+    std::atomic<size_t> failures{0};
+    std::vector<std::thread> threads;
+    for (size_t i = 0; i < kNumThreads; ++i) {
+      threads.emplace_back(
+        [&go, &failures, &node_graph]() {
+          while (!go) {
+            std::this_thread::yield();
+          }
+          try {
+            node_graph->get_graph_event();
+          } catch (...) {
+            ++failures;
+          }
+        });
+    }
+    go = true;
+    for (auto & thread : threads) {
+      thread.join();
+    }
+
+    EXPECT_EQ(0u, failures.load());
+    auto * node_graph_ptr = node_graph.get();
+    EXPECT_TRUE(graph_listener->has_node(node_graph_ptr));
+
+    // The node was added exactly once, so it is removed from the graph listener on destruction.
+    node_graph.reset();
+    node.reset();
+    EXPECT_FALSE(graph_listener->has_node(node_graph_ptr));
+  }
+
+  context->shutdown("test done");
+}
+
 TEST_F(TestNodeGraph, get_topic_names_and_types)
 {
   ASSERT_LT(0u, get_num_topics());
@@ -153,8 +273,8 @@ TEST_F(TestNodeGraph, get_topic_names_and_types_rcl_error)
 {
   auto mock_get_topic_names = mocking_utils::patch_and_return(
     "lib:rclcpp", rcl_get_topic_names_and_types, RCL_RET_ERROR);
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_names_and_types_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_names_and_types_fini, fini_names_and_types_then_fail);
 
   RCLCPP_EXPECT_THROW_EQ(
     node_graph()->get_topic_names_and_types(),
@@ -165,8 +285,8 @@ TEST_F(TestNodeGraph, get_topic_names_and_types_rcl_error)
 
 TEST_F(TestNodeGraph, get_topic_names_and_types_rcl_names_and_types_fini_error)
 {
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_names_and_types_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_names_and_types_fini, fini_names_and_types_then_fail);
 
   RCLCPP_EXPECT_THROW_EQ(
     node_graph()->get_topic_names_and_types(),
@@ -182,8 +302,8 @@ TEST_F(TestNodeGraph, get_service_names_and_types_rcl_error)
 {
   auto mock = mocking_utils::patch_and_return(
     "lib:rclcpp", rcl_get_service_names_and_types, RCL_RET_ERROR);
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_names_and_types_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_names_and_types_fini, fini_names_and_types_then_fail);
   RCLCPP_EXPECT_THROW_EQ(
     node_graph()->get_service_names_and_types(),
     std::runtime_error(
@@ -193,8 +313,8 @@ TEST_F(TestNodeGraph, get_service_names_and_types_rcl_error)
 
 TEST_F(TestNodeGraph, get_service_names_and_types_rcl_names_and_types_fini)
 {
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_names_and_types_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_names_and_types_fini, fini_names_and_types_then_fail);
   RCLCPP_EXPECT_THROW_EQ(
     node_graph()->get_service_names_and_types(),
     std::runtime_error("could not destroy service names and types: error not set"));
@@ -282,8 +402,8 @@ TEST_F(TestNodeGraph, get_service_names_and_types_by_node_rcl_errors)
 
   auto mock = mocking_utils::patch_and_return(
     "lib:rclcpp", rcl_get_service_names_and_types_by_node, RCL_RET_ERROR);
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_names_and_types_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_names_and_types_fini, fini_names_and_types_then_fail);
   RCLCPP_EXPECT_THROW_EQ(
     node_graph()->get_service_names_and_types_by_node(node_name, node_namespace),
     std::runtime_error(
@@ -298,8 +418,8 @@ TEST_F(TestNodeGraph, get_client_names_and_types_by_node_rcl_errors)
 
   auto mock = mocking_utils::patch_and_return(
     "lib:rclcpp", rcl_get_client_names_and_types_by_node, RCL_RET_ERROR);
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_names_and_types_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_names_and_types_fini, fini_names_and_types_then_fail);
   RCLCPP_EXPECT_THROW_EQ(
     node_graph()->get_client_names_and_types_by_node(node_name, node_namespace),
     std::runtime_error(
@@ -313,8 +433,8 @@ TEST_F(TestNodeGraph, get_service_names_and_types_by_node_names_and_types_fini_e
     test_msgs::srv::Empty::Response::SharedPtr) {};
   auto service =
     node()->create_service<test_msgs::srv::Empty>("node1_service", std::move(callback));
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_names_and_types_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_names_and_types_fini, fini_names_and_types_then_fail);
 
   EXPECT_THROW(
     node_graph()->get_service_names_and_types_by_node(node_name, absolute_namespace),
@@ -324,8 +444,8 @@ TEST_F(TestNodeGraph, get_service_names_and_types_by_node_names_and_types_fini_e
 TEST_F(TestNodeGraph, get_client_names_and_types_by_node_names_and_types_fini_error)
 {
   auto client = node()->create_client<test_msgs::srv::Empty>("node1_service");
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_names_and_types_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_names_and_types_fini, fini_names_and_types_then_fail);
 
   EXPECT_NO_THROW(
     node_graph()->get_client_names_and_types_by_node(node_name, absolute_namespace));
@@ -411,8 +531,8 @@ TEST_F(TestNodeGraph, get_publisher_names_and_types_by_node_rcl_errors)
 
   auto mock = mocking_utils::patch_and_return(
     "lib:rclcpp", rcl_get_publisher_names_and_types_by_node, RCL_RET_ERROR);
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_names_and_types_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_names_and_types_fini, fini_names_and_types_then_fail);
   RCLCPP_EXPECT_THROW_EQ(
     node_graph()->get_publisher_names_and_types_by_node(node_name, node_namespace),
     std::runtime_error(
@@ -430,8 +550,8 @@ TEST_F(TestNodeGraph, get_subscriber_names_and_types_by_node_rcl_errors)
 
   auto mock = mocking_utils::patch_and_return(
     "lib:rclcpp", rcl_get_subscriber_names_and_types_by_node, RCL_RET_ERROR);
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_names_and_types_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_names_and_types_fini, fini_names_and_types_then_fail);
   RCLCPP_EXPECT_THROW_EQ(
     node_graph()->get_subscriber_names_and_types_by_node(node_name, node_namespace),
     std::runtime_error(
@@ -443,8 +563,8 @@ TEST_F(TestNodeGraph, get_publisher_names_and_types_by_node_names_and_types_fini
   const rclcpp::QoS publisher_qos(1);
   auto publisher = node()->create_publisher<test_msgs::msg::Empty>("topic", publisher_qos);
 
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_names_and_types_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_names_and_types_fini, fini_names_and_types_then_fail);
 
   EXPECT_NO_THROW(
     node_graph()->get_publisher_names_and_types_by_node(node_name, absolute_namespace));
@@ -458,8 +578,8 @@ TEST_F(TestNodeGraph, get_subscriber_names_and_types_by_node_names_and_types_fin
     node()->create_subscription<test_msgs::msg::Empty>(
     "topic", subscriber_qos, std::move(callback));
 
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_names_and_types_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_names_and_types_fini, fini_names_and_types_then_fail);
 
   EXPECT_NO_THROW(
     node_graph()->get_subscriber_names_and_types_by_node(node_name, absolute_namespace));
@@ -482,8 +602,8 @@ TEST_F(TestNodeGraph, get_node_names_and_namespaces_rcl_errors)
 {
   auto mock = mocking_utils::patch_and_return(
     "lib:rclcpp", rcl_get_node_names, RCL_RET_ERROR);
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcutils_string_array_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcutils_string_array_fini, fini_string_array_then_fail);
   RCLCPP_EXPECT_THROW_EQ(
     node_graph()->get_node_names_and_namespaces(),
     std::runtime_error(
@@ -495,8 +615,8 @@ TEST_F(TestNodeGraph, get_node_names_with_enclaves_rcl_errors)
 {
   auto mock = mocking_utils::patch_and_return(
     "lib:rclcpp", rcl_get_node_names_with_enclaves, RCL_RET_ERROR);
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcutils_string_array_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcutils_string_array_fini, fini_string_array_then_fail);
   RCLCPP_EXPECT_THROW_EQ(
     node_graph()->get_node_names_with_enclaves(),
     std::runtime_error(
@@ -507,8 +627,8 @@ TEST_F(TestNodeGraph, get_node_names_with_enclaves_rcl_errors)
 
 TEST_F(TestNodeGraph, get_node_names_and_namespaces_fini_errors)
 {
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcutils_string_array_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcutils_string_array_fini, fini_string_array_then_fail);
   RCLCPP_EXPECT_THROW_EQ(
     node_graph()->get_node_names_and_namespaces(),
     std::runtime_error(
@@ -518,8 +638,8 @@ TEST_F(TestNodeGraph, get_node_names_and_namespaces_fini_errors)
 
 TEST_F(TestNodeGraph, get_node_names_with_enclaves_fini_errors)
 {
-  auto mock_names_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcutils_string_array_fini, RCL_RET_ERROR);
+  auto mock_names_fini = mocking_utils::patch(
+    "lib:rclcpp", rcutils_string_array_fini, fini_string_array_then_fail);
   RCLCPP_EXPECT_THROW_EQ(
     node_graph()->get_node_names_with_enclaves(),
     std::runtime_error(
@@ -704,8 +824,8 @@ TEST_F(TestNodeGraph, get_info_by_topic_rcl_errors)
 
   auto mock = mocking_utils::patch_and_return(
     "lib:rclcpp", rcl_get_publishers_info_by_topic, RCL_RET_ERROR);
-  auto mock_info_array_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_topic_endpoint_info_array_fini, RCL_RET_ERROR);
+  auto mock_info_array_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_topic_endpoint_info_array_fini, fini_endpoint_info_array_then_fail);
   EXPECT_THROW(
     node_graph()->get_publishers_info_by_topic("topic", false),
     rclcpp::exceptions::RCLError);
@@ -728,8 +848,8 @@ TEST_F(TestNodeGraph, get_info_by_topic_endpoint_info_array_fini_error)
   const rclcpp::QoS publisher_qos(1);
   auto publisher = node()->create_publisher<test_msgs::msg::Empty>("topic", publisher_qos);
 
-  auto mock_info_array_fini = mocking_utils::patch_and_return(
-    "lib:rclcpp", rcl_topic_endpoint_info_array_fini, RCL_RET_ERROR);
+  auto mock_info_array_fini = mocking_utils::patch(
+    "lib:rclcpp", rcl_topic_endpoint_info_array_fini, fini_endpoint_info_array_then_fail);
   EXPECT_THROW(
     node_graph()->get_publishers_info_by_topic("topic", false),
     rclcpp::exceptions::RCLError);

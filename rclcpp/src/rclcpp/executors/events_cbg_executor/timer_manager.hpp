@@ -28,6 +28,7 @@
 #include <vector>
 
 #include <rclcpp/timer.hpp>
+#include <rclcpp/utilities.hpp>
 
 namespace rclcpp::executors::cbg_executor
 {
@@ -529,8 +530,9 @@ private:
 
       if(used_clock) {
         try {
-          used_clock->wait_until_started();
-
+          // This also covers a ROS time clock that has not started yet. Its first
+          // sample wakes the wait like any other time jump, and stop() or a shutdown
+          // of the executor's context can still wake it.
           std::unique_lock<std::mutex> l(clock_waiter.mutex());
           clock_waiter.wait_until(l, used_clock,
               rclcpp::Time(next_wakeup_time.count(), timer_type), [this] () -> bool {
@@ -549,7 +551,6 @@ private:
         });
       }
     }
-    thread_terminated = true;
   }
 
   rcl_clock_type_t timer_type;

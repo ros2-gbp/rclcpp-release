@@ -15,7 +15,7 @@ Below are the rationales, notes, and caveats for this claim, organized by each r
 ### Version Stability [1.ii]
 
 `rclcpp` is at a stable version, i.e. `>= 1.0.0`.
-The current version can be found in its [package.xml](package.xml), and its change history can be found in its [CHANGELOG](CHANGELOG.rst).
+The current version can be found in its [package.xml](https://github.com/ros2/rclcpp/blob/rolling/rclcpp/package.xml), and its change history can be found in its [CHANGELOG](CHANGELOG.rst).
 
 ### Public API Declaration [1.iii]
 
@@ -47,7 +47,7 @@ All changes will occur through a pull request, check [ROS 2 Developer Guide](htt
 
 ### Contributor Origin [2.ii]
 
-This package uses DCO as its confirmation of contributor origin policy. More information can be found in [CONTRIBUTING](../CONTRIBUTING.md).
+This package uses DCO as its confirmation of contributor origin policy. More information can be found in [CONTRIBUTING](https://github.com/ros2/rclcpp/blob/rolling/CONTRIBUTING.md).
 
 ### Peer Review Policy [2.iii]
 
@@ -80,7 +80,7 @@ The API is publicly available in its [ROS 2 API documentation](http://docs.ros2.
 
 ### License [3.iii]
 
-The license for `rclcpp` is Apache 2.0, and a summary is in each source file, the type is declared in the [`package.xml`](./package.xml) manifest file, and a full copy of the license is in the [`LICENSE`](../LICENSE) file.
+The license for `rclcpp` is Apache 2.0, and a summary is in each source file, the type is declared in the [`package.xml`](https://github.com/ros2/rclcpp/blob/rolling/rclcpp/package.xml) manifest file, and a full copy of the license is in the [`LICENSE`](https://github.com/ros2/rclcpp/blob/rolling/LICENSE) file.
 
 There is an automated test which runs a linter that ensures each file has a license statement. [Here](http://build.ros2.org/view/Rpr/job/Rpr__rclcpp__ubuntu_focal_amd64/lastCompletedBuild/testReport/rclcpp/) can be found a list with the latest results of the various linters being run on the package.
 
@@ -159,12 +159,6 @@ It also has several test dependencies, which do not affect the resulting quality
 
 `rclcpp` has the following runtime ROS dependencies:
 
-#### `libstatistics_collector`
-
-The `libstatistics_collector` package provides lightweight aggregation utilities to collect statistics and measure message metrics.
-
-It is **Quality Level 1**, see its [Quality Declaration document](https://github.com/ros-tooling/libstatistics_collector/tree/rolling/QUALITY_DECLARATION.md).
-
 #### `rcl`
 
 `rcl` a library to support implementation of language specific ROS 2 Client Libraries.
@@ -194,12 +188,6 @@ It is **Quality Level 1**, see its [Quality Declaration document](https://github
 `rmw` is the ROS 2 middleware library.
 
 It is **Quality Level 1**, see its [Quality Declaration document](https://github.com/ros2/rmw/blob/rolling/rmw/QUALITY_DECLARATION.md).
-
-#### `statistics_msgs`
-
-The `statistics_msgs` package contains ROS 2 message definitions for reporting statistics for topics and system resources.
-
-It is **Quality Level 1**, see its [Quality Declaration document](https://github.com/ros2/rcl_interfaces/blob/rolling/statistics_msgs/QUALITY_DECLARATION.md).
 
 #### `tracetools`
 

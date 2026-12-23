@@ -3,35 +3,73 @@ Changelog for package rclcpp_action
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 
-32.0.8 (2026-12-23)
+33.3.0 (2026-12-23)
 -------------------
-* fix(rclcpp_action): accept goal before sending goal response (`#3497 <https://github.com/ros2/rclcpp/issues/3497>`_) (`#3539 <https://github.com/ros2/rclcpp/issues/3539>`_)
-  (cherry picked from commit 394a78ca5b7e83a6d441e2741520ca9f4629f686)
-  Co-authored-by: Trần Hoài Phú <162402244+TranHoaiPhu@users.noreply.github.com>
-* Contributors: mergify[bot]
+* Document rclcpp_action with rosdoc2 (`#3516 <https://github.com/ros2/rclcpp/issues/3516>`_)
+  Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+* fix(rclcpp_action): accept goal before sending goal response (`#3497 <https://github.com/ros2/rclcpp/issues/3497>`_)
+* perf: Don't lock weak_ptrs if not needed (`#3496 <https://github.com/ros2/rclcpp/issues/3496>`_)
+  This commit replaces various unneeded calls to .lock() on weak_ptrs.
+  This marginally improves performance in some scenarios.
+  Assisted-by: Claude Code:claude-opus-5-5
+  Co-authored-by: Janosch Machowinski <J.Machowinski@cellumation.com>
+* Reject goal requests with a duplicate goal ID in the action server (`#3479 <https://github.com/ros2/rclcpp/issues/3479>`_)
+  When a goal request arrived with the ID of a goal the server still tracks
+  (active, or finished and not expired yet), the server called handle_goal,
+  sent accepted = true, and then rcl_action_accept_new_goal failed, throwing
+  "Failed to accept new goal" out of spin().
+  Check the goal ID before calling the user callback and reject the request,
+  like rclpy does. ServerBase gets a goal_exists() helper wrapping
+  rcl_action_server_goal_exists, which is already used for cancel and result
+  requests.
+  Assisted-by: Claude Opus 5.5
+  Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+* Contributors: Alejandro Hernández Cordero, Ferran Pons Serra, Janosch Machowinski, Trần Hoài Phú
 
-32.0.7 (2026-12-10)
+33.2.2 (2026-12-09)
 -------------------
 
-32.0.6 (2026-12-09)
+33.2.1 (2026-12-04)
+-------------------
+* Release wait sets and clients that the tests leak (`#3455 <https://github.com/ros2/rclcpp/issues/3455>`_)
+* Fix non-const shared_ptr callback deprecation warnings with GCC (`#3450 <https://github.com/ros2/rclcpp/issues/3450>`_)
+* build: find mimick_vendor for test targets (fixes `#2306 <https://github.com/ros2/rclcpp/issues/2306>`_) (`#3413 <https://github.com/ros2/rclcpp/issues/3413>`_)
+* Fix use-after-free in GenericClient/GenericService message deleters (`#3360 <https://github.com/ros2/rclcpp/issues/3360>`_)
+* Remove custom ament_cppcheck usage. (`#3398 <https://github.com/ros2/rclcpp/issues/3398>`_)
+* Contributors: Aarav Anand, Alejandro Hernández Cordero, Chris Lalancette, Christophe Bedard, Michael Carroll
+
+33.2.0 (2026-10-30)
+-------------------
+* Remove dead code from rclcpp_action server (`#3354 <https://github.com/ros2/rclcpp/issues/3354>`_)
+* Remove ament_export_include_directories and ament_export_libraries calls (`#3305 <https://github.com/ros2/rclcpp/issues/3305>`_)
+* Add GoalStatusCode enum and get_status_code() to client goal handles (`#3292 <https://github.com/ros2/rclcpp/issues/3292>`_)
+* Use the SPDX identifier Apache-2.0 in package.xml license tags (`#3284 <https://github.com/ros2/rclcpp/issues/3284>`_)
+* rclcpp action tests: Granular includes and include what you use (`#3250 <https://github.com/ros2/rclcpp/issues/3250>`_)
+* Contributors: Alejandro Hernández Cordero, DV (David Vadovszki), Michael Carroll, Tomoya Fujita
+
+33.1.0 (2026-08-31)
+-------------------
+* cleanup headers (`#3238 <https://github.com/ros2/rclcpp/issues/3238>`_)
+* introduce ActionEndpointInfo from action graph. (`#3209 <https://github.com/ros2/rclcpp/issues/3209>`_)
+* Contributors: Alejandro Hernández Cordero, Tomoya Fujita
+
+33.0.3 (2026-07-28)
+-------------------
+* Deprecate the experimental EventsExecutor (`#3192 <https://github.com/ros2/rclcpp/issues/3192>`_)
+* use C++ 20 in default. (`#3187 <https://github.com/ros2/rclcpp/issues/3187>`_)
+* Bugfix/rclcpp action UUID rng race condition (`#3183 <https://github.com/ros2/rclcpp/issues/3183>`_)
+* Contributors: Ivo Ivanov, Skyler Medeiros, Tomoya Fujita
+
+33.0.2 (2026-07-02)
 -------------------
 
-32.0.5 (2026-12-04)
+33.0.1 (2026-05-22)
 -------------------
 
-32.0.4 (2026-11-03)
+33.0.0 (2026-05-07)
 -------------------
-
-32.0.3 (2026-08-31)
--------------------
-
-32.0.2 (2026-07-28)
--------------------
-* Bugfix/rclcpp action UUID rng race condition (`#3183 <https://github.com/ros2/rclcpp/issues/3183>`_) (`#3188 <https://github.com/ros2/rclcpp/issues/3188>`_)
-* Contributors: mergify[bot]
-
-32.0.1 (2026-07-02)
--------------------
+* Cleanups headers and fix wording (`#3138 <https://github.com/ros2/rclcpp/issues/3138>`_)
+* Contributors: Alejandro Hernández Cordero
 
 32.0.0 (2026-04-30)
 -------------------

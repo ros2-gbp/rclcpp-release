@@ -23,6 +23,7 @@
 #include "rcl/node_options.h"
 #include "rclcpp/context.hpp"
 #include "rclcpp/contexts/default_context.hpp"
+#include "rclcpp/logger.hpp"
 #include "rclcpp/parameter.hpp"
 #include "rclcpp/publisher_options.hpp"
 #include "rclcpp/qos.hpp"
@@ -45,7 +46,6 @@ public:
    *   - use_global_arguments = true
    *   - enable_rosout = true
    *   - use_intra_process_comms = false
-   *   - enable_topic_statistics = false
    *   - start_parameter_services = true
    *   - start_parameter_event_publisher = true
    *   - clock_type = RCL_ROS_TIME
@@ -207,23 +207,6 @@ public:
   NodeOptions &
   use_intra_process_comms(bool use_intra_process_comms);
 
-  /// Return the enable_topic_statistics flag.
-  RCLCPP_PUBLIC
-  bool
-  enable_topic_statistics() const;
-
-  /// Set the enable_topic_statistics flag, return this for parameter idiom.
-  /**
-   * If true, topic statistics collection and publication will be enabled
-   * for all subscriptions.
-   * This can be used to override the global topic statistics setting.
-   *
-   * Defaults to false.
-   */
-  RCLCPP_PUBLIC
-  NodeOptions &
-  enable_topic_statistics(bool enable_topic_statistics);
-
   /// Return the start_parameter_services flag.
   RCLCPP_PUBLIC
   bool
@@ -236,6 +219,10 @@ public:
    *
    * If false, parameters will still work locally, but will not be accessible
    * remotely.
+   *
+   * This doesn't affect the ~/get_type_description service, which every node offers
+   * by default. It is controlled by the read-only start_type_description_service
+   * parameter (default true), for example set with parameter_overrides().
    *
    * \sa start_parameter_event_publisher()
    */
@@ -453,8 +440,6 @@ private:
   bool enable_rosout_ {true};
 
   bool use_intra_process_comms_ {false};
-
-  bool enable_topic_statistics_ {false};
 
   bool start_parameter_services_ {true};
 

@@ -15,13 +15,16 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <deque>
 #include <iterator>
+#include <list>
 #include <memory>
 #include <map>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "rcl/allocator.h"
@@ -49,10 +52,186 @@ using rclcpp::Executor;
 /// The events and intraprocess waitable are already added via the callback group.
 static constexpr rclcpp::SubscriptionWaitSetMask kDefaultSubscriptionMask = {true, false, false};
 
-class rclcpp::ExecutorImplementation {};
+class rclcpp::ExecutorImplementation
+{
+public:
+  using BlockedEntity = std::variant<
+    rclcpp::TimerBase::WeakPtr,
+    rclcpp::SubscriptionBase::WeakPtr,
+    rclcpp::ServiceBase::WeakPtr,
+    rclcpp::ClientBase::WeakPtr,
+    rclcpp::Waitable::WeakPtr>;
+
+  struct BlockedGroup
+  {
+    rclcpp::CallbackGroup::WeakPtr callback_group;
+    /// Never empty, oldest first.
+    std::deque<BlockedEntity> entities;
+  };
+
+  /// Return true if the entity can be executed now, otherwise remember it as blocked.
+  template<typename EntityT>
+  bool
+  take_or_block(
+    const std::shared_ptr<EntityT> & entity,
+    const rclcpp::CallbackGroup::SharedPtr & callback_group)
+  {
+    auto group = std::find_if(
+      blocked_groups.begin(), blocked_groups.end(),
+      [&callback_group](const BlockedGroup & blocked) {
+        return same_owner(blocked.callback_group, callback_group);
+      });
+    if (group == blocked_groups.end()) {
+      if (callback_group->can_be_taken_from()) {
+        return true;
+      }
+      blocked_groups.push_back({callback_group, {std::weak_ptr<EntityT>(entity)}});
+      return false;
+    }
+    auto is_entity = [&entity](const BlockedEntity & blocked) {
+        auto weak = std::get_if<std::weak_ptr<EntityT>>(&blocked);
+        // Different entities can have the same owner.
+        return weak && same_owner(*weak, entity) && weak->lock() == entity;
+      };
+    auto & entities = group->entities;
+    // An entity of the same group that was blocked earlier goes first.
+    if (callback_group->can_be_taken_from() && is_entity(entities.front())) {
+      entities.pop_front();
+      if (entities.empty()) {
+        blocked_groups.erase(group);
+      }
+      return true;
+    }
+    if (std::none_of(entities.begin(), entities.end(), is_entity)) {
+      entities.push_back(std::weak_ptr<EntityT>(entity));
+    }
+    return false;
+  }
+
+  /// Get the oldest blocked entity of a callback group that can be taken from again.
+  bool
+  get_next_blocked(rclcpp::AnyExecutable & any_executable)
+  {
+    for (auto group = blocked_groups.begin(); group != blocked_groups.end(); ) {
+      auto callback_group = group->callback_group.lock();
+      if (!callback_group) {
+        group = blocked_groups.erase(group);
+        continue;
+      }
+      if (!callback_group->can_be_taken_from()) {
+        ++group;
+        continue;
+      }
+      bool found = false;
+      while (!found && !group->entities.empty()) {
+        found = std::visit(
+          [&any_executable, &callback_group](const auto & weak) {
+            return set_executable(any_executable, weak.lock(), *callback_group);
+          }, group->entities.front());
+        group->entities.pop_front();
+      }
+      if (group->entities.empty()) {
+        group = blocked_groups.erase(group);
+      }
+      if (found) {
+        any_executable.callback_group = callback_group;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Forget the blocked entities of callback groups that are not in the given groups.
+  void
+  keep_only(const std::vector<rclcpp::CallbackGroup::WeakPtr> & callback_groups)
+  {
+    blocked_groups.remove_if(
+      [&callback_groups](const BlockedGroup & blocked) {
+        return std::none_of(
+          callback_groups.begin(), callback_groups.end(),
+          [&blocked](const rclcpp::CallbackGroup::WeakPtr & callback_group) {
+            return same_owner(blocked.callback_group, callback_group);
+          });
+      });
+  }
+
+private:
+  template<typename T, typename U>
+  static bool
+  same_owner(const T & lhs, const U & rhs)
+  {
+    std::owner_less<> less;
+    return !less(lhs, rhs) && !less(rhs, lhs);
+  }
+
+  static bool
+  set_executable(
+    rclcpp::AnyExecutable & any_executable, rclcpp::TimerBase::SharedPtr timer,
+    const rclcpp::CallbackGroup &)
+  {
+    if (!timer || !timer->is_ready()) {
+      return false;
+    }
+    any_executable.data = timer->call();
+    if (!any_executable.data) {
+      // The timer was canceled or reset in the meantime.
+      return false;
+    }
+    any_executable.timer = std::move(timer);
+    return true;
+  }
+
+  static bool
+  set_executable(
+    rclcpp::AnyExecutable & any_executable, rclcpp::SubscriptionBase::SharedPtr subscription,
+    const rclcpp::CallbackGroup &)
+  {
+    any_executable.subscription = std::move(subscription);
+    return any_executable.subscription != nullptr;
+  }
+
+  static bool
+  set_executable(
+    rclcpp::AnyExecutable & any_executable, rclcpp::ServiceBase::SharedPtr service,
+    const rclcpp::CallbackGroup &)
+  {
+    any_executable.service = std::move(service);
+    return any_executable.service != nullptr;
+  }
+
+  static bool
+  set_executable(
+    rclcpp::AnyExecutable & any_executable, rclcpp::ClientBase::SharedPtr client,
+    const rclcpp::CallbackGroup &)
+  {
+    any_executable.client = std::move(client);
+    return any_executable.client != nullptr;
+  }
+
+  static bool
+  set_executable(
+    rclcpp::AnyExecutable & any_executable, rclcpp::Waitable::SharedPtr waitable,
+    const rclcpp::CallbackGroup & callback_group)
+  {
+    // A waitable can be removed from its callback group without being destroyed.
+    auto is_waitable = [&waitable](const rclcpp::Waitable::SharedPtr & other) {
+        return other == waitable;
+      };
+    if (!waitable || !callback_group.find_waitable_ptrs_if(is_waitable)) {
+      return false;
+    }
+    any_executable.data = waitable->take_data();
+    any_executable.waitable = std::move(waitable);
+    return true;
+  }
+
+  /// Callback groups with ready entities that were skipped because the group was in use.
+  std::list<BlockedGroup> blocked_groups;
+};
 
 Executor::Executor(const std::shared_ptr<rclcpp::Context> & context)
 : spinning(false),
+  cancel_requested_(false),
   context_(context),
   entities_need_rebuild_(true),
   collector_(nullptr),
@@ -62,6 +241,7 @@ Executor::Executor(const std::shared_ptr<rclcpp::Context> & context)
 
 Executor::Executor(const rclcpp::ExecutorOptions & options)
 : spinning(false),
+  cancel_requested_(false),
   interrupt_guard_condition_(std::make_shared<rclcpp::GuardCondition>(options.context)),
   shutdown_guard_condition_(std::make_shared<rclcpp::GuardCondition>(options.context)),
   context_(options.context),
@@ -95,8 +275,12 @@ Executor::~Executor()
 {
   std::lock_guard<std::mutex> guard(mutex_);
 
-  notify_waitable_->remove_guard_condition(interrupt_guard_condition_);
-  notify_waitable_->remove_guard_condition(shutdown_guard_condition_);
+  // notify_waitable_ is null when a derived executor used the constructor that
+  // does not initialize the base functionality.
+  if (notify_waitable_) {
+    notify_waitable_->remove_guard_condition(interrupt_guard_condition_);
+    notify_waitable_->remove_guard_condition(shutdown_guard_condition_);
+  }
   current_collection_.timers.update(
     {}, {},
     [this](auto timer) {wait_set_.remove_timer(std::move(timer));});
@@ -123,8 +307,8 @@ Executor::~Executor()
     {}, {},
     [this](auto waitable) {wait_set_.remove_waitable(std::move(waitable));});
 
-  // Remove shutdown callback handle registered to Context
-  if (!context_->remove_on_shutdown_callback(shutdown_callback_handle_)) {
+  // Remove shutdown callback handle registered to Context, if one was registered
+  if (notify_waitable_ && !context_->remove_on_shutdown_callback(shutdown_callback_handle_)) {
     RCUTILS_LOG_ERROR_NAMED(
       "rclcpp",
       "failed to remove registered on_shutdown callback");
@@ -287,8 +471,14 @@ Executor::spin_until_future_complete_impl(
   if (spinning.exchange(true)) {
     throw std::runtime_error("spin_until_future_complete() called while already spinning");
   }
-  RCPPUTILS_SCOPE_EXIT(wait_result_.reset();this->spinning.store(false););
-  while (rclcpp::ok(this->context_) && spinning.load()) {
+  RCPPUTILS_SCOPE_EXIT(
+    wait_result_.reset();
+    this->spinning.store(false);
+    this->cancel_requested_.store(false););
+  if (cancel_requested_.load()) {
+    return FutureReturnCode::INTERRUPTED;
+  }
+  while (rclcpp::ok(this->context_) && !cancel_requested_.load()) {
     // Do one item of work.
     spin_once_impl(timeout_left);
 
@@ -378,7 +568,13 @@ Executor::spin_some_impl(std::chrono::nanoseconds max_duration, bool exhaustive)
   if (spinning.exchange(true)) {
     throw std::runtime_error("spin_some() called while already spinning");
   }
-  RCPPUTILS_SCOPE_EXIT(wait_result_.reset();this->spinning.store(false););
+  RCPPUTILS_SCOPE_EXIT(
+    wait_result_.reset();
+    this->spinning.store(false);
+    this->cancel_requested_.store(false););
+  if (cancel_requested_.load()) {
+    return;
+  }
 
   // clear the wait result and wait for work without blocking to collect the work
   // for the first time
@@ -396,7 +592,7 @@ Executor::spin_some_impl(std::chrono::nanoseconds max_duration, bool exhaustive)
 
   // The logic of this while loop is as follows:
   //
-  // - while not shutdown, and spinning (not canceled), and not max duration reached...
+  // - while not shutdown, and not canceled, and not max duration reached...
   // - try to get an executable item to execute, and execute it if available
   // - otherwise, reset the wait result, and ...
   // - if there was no work available just after waiting, break the loop unconditionally
@@ -410,7 +606,7 @@ Executor::spin_some_impl(std::chrono::nanoseconds max_duration, bool exhaustive)
   // See also:
   //   https://github.com/ros2/rclcpp/issues/2508
   //   https://github.com/ros2/rclcpp/pull/2517
-  while (rclcpp::ok(context_) && spinning.load() && max_duration_not_elapsed()) {
+  while (rclcpp::ok(context_) && !cancel_requested_.load() && max_duration_not_elapsed()) {
     AnyExecutable any_exec;
     if (get_next_ready_executable(any_exec)) {
       execute_any_executable(any_exec);
@@ -460,14 +656,24 @@ Executor::spin_once(std::chrono::nanoseconds timeout)
   if (spinning.exchange(true)) {
     throw std::runtime_error("spin_once() called while already spinning");
   }
-  RCPPUTILS_SCOPE_EXIT(wait_result_.reset();this->spinning.store(false););
+  RCPPUTILS_SCOPE_EXIT(
+    wait_result_.reset();
+    this->spinning.store(false);
+    this->cancel_requested_.store(false););
+  if (cancel_requested_.load()) {
+    return;
+  }
   spin_once_impl(timeout);
 }
 
 void
 Executor::cancel()
 {
-  spinning.store(false);
+  // Only request the cancellation; the spinning flag is owned by the spin
+  // functions and is cleared when they actually return.  This keeps
+  // is_spinning() true until the executor has really stopped, and a cancel
+  // issued before a spin is "held" until the next spin consumes it.
+  cancel_requested_.store(true);
   try {
     interrupt_guard_condition_->trigger();
   } catch (const rclcpp::exceptions::RCLError & ex) {
@@ -479,7 +685,7 @@ Executor::cancel()
 void
 Executor::execute_any_executable(AnyExecutable & any_exec)
 {
-  if (!spinning.load()) {
+  if (cancel_requested_.load()) {
     return;
   }
 
@@ -488,15 +694,9 @@ Executor::execute_any_executable(AnyExecutable & any_exec)
     any_exec.callback_group));
 
   if (any_exec.timer) {
-    TRACETOOLS_TRACEPOINT(
-      rclcpp_executor_execute,
-      static_cast<const void *>(any_exec.timer->get_timer_handle().get()));
     execute_timer(any_exec.timer, any_exec.data);
   }
   if (any_exec.subscription) {
-    TRACETOOLS_TRACEPOINT(
-      rclcpp_executor_execute,
-      static_cast<const void *>(any_exec.subscription->get_subscription_handle().get()));
     execute_subscription(any_exec.subscription);
   }
   if (any_exec.service) {
@@ -554,6 +754,10 @@ take_and_do_error_handling(
 void
 Executor::execute_subscription(const rclcpp::SubscriptionBase::SharedPtr & subscription)
 {
+  TRACETOOLS_TRACEPOINT(
+    rclcpp_executor_execute,
+    static_cast<const void *>(subscription->get_subscription_handle().get()));
+
   using rclcpp::dynamic_typesupport::DynamicMessage;
 
   rclcpp::MessageInfo message_info;
@@ -598,11 +802,6 @@ Executor::execute_subscription(const rclcpp::SubscriptionBase::SharedPtr & subsc
             subscription->get_topic_name(),
             [&]() {return subscription->take_type_erased(message.get(), message_info);},
             [&]() {subscription->handle_message(message, message_info);});
-          // TODO(clalancette): In the case that the user is using the MessageMemoryPool,
-          // and they take a shared_ptr reference to the message in the callback, this can
-          // inadvertently return the message to the pool when the user is still using it.
-          // This is a bug that needs to be fixed in the pool, and we should probably have
-          // a custom deleter for the message that actually does the return_message().
           subscription->return_message(message);
         }
         break;
@@ -646,6 +845,9 @@ Executor::execute_timer(
   const rclcpp::TimerBase::SharedPtr & timer,
   const std::shared_ptr<void> & data_ptr)
 {
+  TRACETOOLS_TRACEPOINT(
+    rclcpp_executor_execute,
+    static_cast<const void *>(timer->get_timer_handle().get()));
   timer->execute_callback(data_ptr);
 }
 
@@ -684,6 +886,8 @@ Executor::collect_entities()
   this->collector_.update_collections();
   auto callback_groups = this->collector_.get_all_callback_groups();
   rclcpp::executors::build_entities_collection(callback_groups, collection);
+  // Blocked entities of a callback group that was removed are not executed any more.
+  impl_->keep_only(callback_groups);
 
   // Make a copy of notify waitable so we can continue to mutate the original
   // one outside of the execute loop.
@@ -789,12 +993,13 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
   // entities collection must be rebuilt so the group is excluded from the next
   // wait. Otherwise a level-triggered entity wakes the wait set immediately and
   // the calling thread busy waits until the callback group is released.
-  auto can_be_taken_from = [this](const rclcpp::CallbackGroup::SharedPtr & callback_group) {
+  auto can_be_taken_from = [this](
+    const auto & entity,
+    const rclcpp::CallbackGroup::SharedPtr & callback_group) {
       if (!callback_group || !callback_group->can_be_taken_from()) {
         entities_need_rebuild_.store(true);
-        return false;
       }
-      return true;
+      return callback_group && impl_->take_or_block(entity, callback_group);
     };
 
   if (!valid_executable) {
@@ -808,7 +1013,9 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
       auto entity_iter = current_collection_.timers.find(timer->get_timer_handle().get());
       if (entity_iter != current_collection_.timers.end()) {
         auto callback_group = entity_iter->second.callback_group.lock();
-        if (!can_be_taken_from(callback_group)) {
+        if (!can_be_taken_from(timer, callback_group)) {
+          // A blocked timer is executed from the blocked entities, not from this wait result.
+          wait_result_->clear_timer_with_index(current_timer_index);
           current_timer_index++;
           continue;
         }
@@ -838,7 +1045,7 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
         subscription->get_subscription_handle().get());
       if (entity_iter != current_collection_.subscriptions.end()) {
         auto callback_group = entity_iter->second.callback_group.lock();
-        if (!can_be_taken_from(callback_group)) {
+        if (!can_be_taken_from(subscription, callback_group)) {
           continue;
         }
         any_executable.subscription = subscription;
@@ -854,7 +1061,7 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
       auto entity_iter = current_collection_.services.find(service->get_service_handle().get());
       if (entity_iter != current_collection_.services.end()) {
         auto callback_group = entity_iter->second.callback_group.lock();
-        if (!can_be_taken_from(callback_group)) {
+        if (!can_be_taken_from(service, callback_group)) {
           continue;
         }
         any_executable.service = service;
@@ -870,7 +1077,7 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
       auto entity_iter = current_collection_.clients.find(client->get_client_handle().get());
       if (entity_iter != current_collection_.clients.end()) {
         auto callback_group = entity_iter->second.callback_group.lock();
-        if (!can_be_taken_from(callback_group)) {
+        if (!can_be_taken_from(client, callback_group)) {
           continue;
         }
         any_executable.client = client;
@@ -886,7 +1093,7 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
       auto entity_iter = current_collection_.waitables.find(waitable.get());
       if (entity_iter != current_collection_.waitables.end()) {
         auto callback_group = entity_iter->second.callback_group.lock();
-        if (!can_be_taken_from(callback_group)) {
+        if (!can_be_taken_from(waitable, callback_group)) {
           continue;
         }
         any_executable.waitable = waitable;
@@ -896,6 +1103,10 @@ Executor::get_next_ready_executable(AnyExecutable & any_executable)
         break;
       }
     }
+  }
+
+  if (!valid_executable) {
+    valid_executable = impl_->get_next_blocked(any_executable);
   }
 
   if (any_executable.callback_group) {
@@ -920,7 +1131,7 @@ Executor::get_next_executable(AnyExecutable & any_executable, std::chrono::nanos
   if (!success) {
     // Wait for subscriptions or timers to work on
     wait_for_work(timeout);
-    if (!spinning.load()) {
+    if (cancel_requested_.load()) {
       return false;
     }
     // Try again

@@ -17,12 +17,12 @@
 
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 
 #include "rcl/allocator.h"
 #include "rcl/types.h"
 
 #include "rclcpp/allocator/allocator_common.hpp"
-#include "rclcpp/exceptions.hpp"
 #include "rclcpp/macros.hpp"
 #include "rclcpp/serialized_message.hpp"
 #include "rclcpp/visibility_control.hpp"
@@ -96,7 +96,11 @@ public:
   /// Default factory method
   static SharedPtr create_default()
   {
-    return std::make_shared<MessageMemoryStrategy<MessageT, Alloc>>(std::make_shared<Alloc>());
+    if constexpr (std::is_same_v<Alloc, std::allocator<void>>) {
+      return std::make_shared<MessageMemoryStrategy<MessageT, Alloc>>();
+    } else {
+      return std::make_shared<MessageMemoryStrategy<MessageT, Alloc>>(std::make_shared<Alloc>());
+    }
   }
 
   /// By default, dynamically allocate a new message.
