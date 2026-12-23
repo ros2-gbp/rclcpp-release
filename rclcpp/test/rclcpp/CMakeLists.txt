@@ -525,7 +525,10 @@ if(TARGET test_executors_warmup)
   target_link_libraries(test_executors_warmup ${PROJECT_NAME} test_msgs::test_msgs)
 endif()
 
-ament_add_ros_isolated_gtest(test_multi_threaded_executor executors/test_multi_threaded_executor.cpp
+ament_add_ros_isolated_gtest(
+  test_multi_threaded_executor
+  executors/test_multi_threaded_executor.cpp
+  executors/test_waitable.cpp
   APPEND_LIBRARY_DIRS "${append_library_dirs}")
 if(TARGET test_multi_threaded_executor)
   target_link_libraries(test_multi_threaded_executor ${PROJECT_NAME})
@@ -548,6 +551,13 @@ ament_add_ros_isolated_gtest(test_events_cbg_executor_timer_removal
   APPEND_LIBRARY_DIRS "${append_library_dirs}")
 if(TARGET test_events_cbg_executor_timer_removal)
   target_link_libraries(test_events_cbg_executor_timer_removal ${PROJECT_NAME})
+endif()
+
+ament_add_ros_isolated_gtest(test_events_cbg_executor_workers
+  executors/test_events_cbg_executor_workers.cpp
+  APPEND_LIBRARY_DIRS "${append_library_dirs}")
+if(TARGET test_events_cbg_executor_workers)
+  target_link_libraries(test_events_cbg_executor_workers ${PROJECT_NAME})
 endif()
 
 ament_add_ros_isolated_gtest(test_entities_collector executors/test_entities_collector.cpp
@@ -646,6 +656,12 @@ endif()
 ament_add_gmock_executable(test_generic_pubsub test_generic_pubsub.cpp)
 if(TARGET test_generic_pubsub)
   target_link_libraries(test_generic_pubsub ${PROJECT_NAME} rcl::rcl test_msgs::test_msgs)
+endif()
+
+ament_add_ros_isolated_gtest(test_generic_subscription_intra_process
+  test_generic_subscription_intra_process.cpp)
+if(TARGET test_generic_subscription_intra_process)
+  target_link_libraries(test_generic_subscription_intra_process ${PROJECT_NAME} test_msgs::test_msgs)
 endif()
 
 ament_add_gmock_executable(test_add_callback_groups_to_executor test_add_callback_groups_to_executor.cpp)
