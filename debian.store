@@ -1,1 +1,1 @@
-{"base": "3b799a04c", "parent": "debian/rolling/rclcpp_lifecycle", "previous": "1dd5504ed", "trim": "", "trimbase": ""}
+{"base": "b6db3db96", "parent": "debian/rolling/rclcpp_lifecycle", "previous": "8d4cc6f42", "trim": "", "trimbase": ""}
